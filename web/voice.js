@@ -98,9 +98,10 @@ class Talk {
     }
   }
   clip(ctx,c,text){
-    const key=JSON.stringify([c.id,c.voice,text])
+    const key=JSON.stringify([c.id,c.voice,text.trim()])
     if(this.clips.has(key))return this.clips.get(key)
-    const pending=request('/speak',{id:c.id,text,voice:c.voice},true)
+    const warmNext=this.active&&typeof dictation!=='undefined'&&dictation.ready()
+    const pending=request('/speak',{id:c.id,text,voice:c.voice,warmNext},true)
       .then(data=>ctx.decodeAudioData(data)).then(buffer=>{
         if(!buffer.length||!buffer.duration)throw Error('语音为空，请再点一次喇叭')
         return buffer
@@ -109,7 +110,7 @@ class Talk {
         throw err
       })
     this.clips.set(key,pending)
-    if(this.clips.size>6)this.clips.delete(this.clips.keys().next().value)
+    if(this.clips.size>12)this.clips.delete(this.clips.keys().next().value)
     return pending
   }
   async play(text,c,strict=false,started=()=>{}){

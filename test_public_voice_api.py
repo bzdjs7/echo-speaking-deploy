@@ -46,6 +46,41 @@ class PublicVoiceApiTests(unittest.TestCase):
     def tearDown(self):
         self.session.close()
 
+    def test_private_audio_is_scoped_and_public_openings_reused(self):
+        server=self.server_module
+        server._clips.clear()
+        with patch.object(engine,'render_voice',side_effect=lambda i,text,c:c['voice'].encode()) as render:
+            for owner in ('alice','alice','bob'):
+                for voice in ('gpt1','gpt2'):
+                    for text in ('Hey, how’s your day going?', 'My private reply.'):
+                        self.assertEqual(server.speech(owner,1,text,{'voice':voice}),voice.encode())
+            self.assertEqual(render.call_count,6)
+            server.speech('bob',2,'My private reply.',{'voice':'gpt1'})
+            self.assertEqual(render.call_count,7)
+        server._clips.clear()
+
+    def test_pending_speech_is_shared_and_errors_are_retryable(self):
+        from concurrent.futures import ThreadPoolExecutor
+        server=self.server_module
+        gate=threading.Event()
+        entered=threading.Event()
+        def render(*args):
+            entered.set()
+            gate.wait(3)
+            return b'fixture'
+        args=('alice',1,'testing cache',{'voice':'gpt1'})
+        with patch.object(engine,'render_voice',side_effect=[ValueError('failure')]):
+            with self.assertRaises(ValueError):server.speech(*args)
+        with patch.object(engine,'render_voice',side_effect=render) as render_mock,ThreadPoolExecutor(2) as pool:
+            first=pool.submit(server.speech,*args)
+            self.assertTrue(entered.wait(1))
+            second=pool.submit(server.speech,*args)
+            gate.set()
+            self.assertEqual(first.result(2),second.result(2))
+            render_mock.assert_called_once()
+        self.assertFalse(server._rendering)
+        server._clips.clear()
+
     def test_live_text_and_voice(self):
         def mock_cloud(c,hist,notes,user,pcm,target,action,emit):
             emit({'en':'How was your walk?'})

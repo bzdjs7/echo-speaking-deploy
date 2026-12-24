@@ -30,6 +30,7 @@ const context=vm.createContext({
     }
     if(path==='/turn'){
       assert.equal(options.headers.Accept,'application/x-ndjson')
+      if(options.body.includes('Reference'))assert.equal(options.headers['X-Echo-Playback'],'reference')
       const enc=new TextEncoder()
       return new Response(new ReadableStream({start(c){
         const data=enc.encode('{"en":"How are you?"}\n')
@@ -74,5 +75,12 @@ const mode=()=>element('body').dataset.mode
   assert.equal(voices,3)
   release();await tick()
   assert.equal(custom,2)
+  toggle.onclick()
+  const customTurn=vm.runInContext('submit({text:"Reference"})',context)
+  await tick()
+  assert.equal(custom,3,'custom playback should start before the final metadata packet')
+  complete();await customTurn
+  assert.equal(custom,3,'custom audio must only play once')
+  assert.equal(mode(),'idle')
   console.log('PASS: playback button, repeated tap, cache, early English, switching modes, stale audio suppression')
 })().catch(e=>{console.error(e);process.exitCode=1})

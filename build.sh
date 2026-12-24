@@ -22,3 +22,4 @@ test -s models/vosk-model-small-en-us-0.15/am/final.mdl
 test -s models/kokoro-int8-en-v0_19/model.int8.onnx
 test -s models/lexicon-en-us.txt
 test -s models/tone/tone_converter.onnx
+python prepare_speech.py

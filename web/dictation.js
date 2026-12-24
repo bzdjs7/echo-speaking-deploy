@@ -70,5 +70,5 @@ const dictation=(()=>{
       }
     }
   }
-  return {enabled,prepare,configure,start}
+  return {enabled,prepare,configure,start,ready:()=>!!model?.ready&&enabled()}
 })()

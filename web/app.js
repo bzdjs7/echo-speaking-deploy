@@ -63,7 +63,8 @@ async function readEvents(response,onEvent){
 async function transport(path,data={},audio=false,onEvent){
   let binary=data instanceof Int16Array
   const live=onEvent&&state?.public&&window.ReadableStream&&window.TextDecoder
-  const r=await fetch(path,{method:'POST',headers:{'X-Echo':'1',Accept:live?'application/x-ndjson':'*/*','Content-Type':binary?'application/octet-stream':'application/json','X-Chat':chat?.id||0,'X-Last':last?.id||0},
+  const playback=live&&customVoice()&&!fastVoice()?{'X-Echo-Playback':'reference'}:{}
+  const r=await fetch(path,{method:'POST',headers:{'X-Echo':'1',...playback,Accept:live?'application/x-ndjson':'*/*','Content-Type':binary?'application/octet-stream':'application/json','X-Chat':chat?.id||0,'X-Last':last?.id||0},
     body:binary?data:JSON.stringify({id:chat?.id,...data})})
   if(audio&&r.ok)return r.arrayBuffer()
   if(live&&r.ok&&r.headers.get('content-type')?.includes('application/x-ndjson'))return readEvents(r,onEvent)
@@ -225,13 +226,19 @@ async function playLine(text,g){
   const c=playbackProfile()
   const custom=['gpt1','gpt2'].includes(c.voice)
   setMode('loading',custom?'正在准备 '+c.voice+' · 可切换快速美音':'正在启动朗读…')
+  const startedAt=Date.now()
+  const ticker=custom&&typeof setInterval!=='undefined'?setInterval(()=>{
+    if(g!==generation||mode!=='loading'){clearInterval(ticker);return}
+    const seconds=Math.floor((Date.now()-startedAt)/1000)
+    $('#status').textContent=c.voice+' 合成中 · '+seconds+' 秒 · 可切换快速美音'
+  },1000):null
   try{
     await talk.play(text,c,custom,()=>{if(g===generation)setMode('speaking')})
     return true
   }catch(e){
     if(g===generation){stopTalk('朗读未开始 · 点喇叭重试');notice(e.message)}
     return false
-  }
+  }finally{if(ticker)clearInterval(ticker)}
 }
 function afterLine(g,n,check=true){
   if(g!==generation)return
@@ -265,7 +272,7 @@ async function submit(payload,n=0){
       if(event.en&&!early){
         $('h1').textContent=event.en
         $('#zh').textContent=''
-        if(!customVoice()||fastVoice())early=playLine(event.en,g)
+        early=playLine(event.en,g)
       }
     }
     progress({})
@@ -360,7 +367,7 @@ function person(fresh=false){
       const selected={...chat,voice}
       button.disabled=true;status.textContent='正在合成 '+voice+'…'
       try{
-        await talk.play('Hey, how was your day?',selected,true,()=>status.textContent='正在试听 '+voice)
+        await talk.play('Hey, how’s your day going?',selected,true,()=>status.textContent='正在试听 '+voice)
         if($('#voice')?.value===voice)status.textContent='试听结束'
       }catch(err){status.textContent=err.message||'暂时未能合成，请稍后重试'}
       finally{button.disabled=false}

@@ -128,51 +128,87 @@ def _timbre_convert(samples,rate,ref_path):
         vc_ref=ort.InferenceSession('models/tone/tone_ref_encoder.onnx',sess_options=opts,providers=['CPUExecutionProvider'])
         vc_converter=ort.InferenceSession('models/tone/tone_converter.onnx',sess_options=opts,providers=['CPUExecutionProvider'])
     src=_resample(samples,rate)
-    def emb(a):
-        spec=_linear_spec(a)
+    def emb(spec):
         return vc_ref.run(None,{'spec':spec.T[None,:,:]})[0]
     if ref_path.suffix=='.npy':
         tgt=np.load(ref_path).astype('f4')
     else:
         ref_raw=np.frombuffer(ref_path.read_bytes(),np.int16).astype('f4')/32768
-        tgt=emb(_resample(ref_raw,16000))
+        tgt=emb(_linear_spec(_resample(ref_raw,16000)))
     spec=_linear_spec(src); T=spec.shape[1]
-    out=vc_converter.run(None,{'spec':spec[None,:,:],'spec_lengths':np.array([T],dtype=np.int64),'src_g':emb(src)[:,:,None],'tgt_g':tgt[:,:,None]})[0][0,0]
+    out=vc_converter.run(None,{'spec':spec[None,:,:],'spec_lengths':np.array([T],dtype=np.int64),'src_g':emb(spec)[:,:,None],'tgt_g':tgt[:,:,None]})[0][0,0]
     return wave_bytes((np.clip(out,-1,1)*32767).astype('<i2').tobytes(),22050)
 
-def render_voice(id,text,profile):
+def _load_speaker():
+    """Caller holds voice_lock. Only one speech model group fits in RAM."""
     global tts
+    if tts is not None:return
+    _release_speech_models()
+    import sherpa_onnx as s
+    folder=Path('models/kokoro-int8-en-v0_19')
+    path=folder/'model.int8.ort'
+    if not path.is_file():path=folder/'model.int8.onnx'
+    cfg=s.OfflineTtsConfig()
+    cfg.model.kokoro=s.OfflineTtsKokoroModelConfig(
+        str(path),str(folder/'voices.bin'),str(folder/'tokens.txt'),lexicon='models/lexicon-en-us.txt')
+    cfg.model.num_threads=1
+    tts=s.OfflineTts(cfg)
+
+def warm_speaker():
+    if not voice_lock.acquire(blocking=False):return
+    try:
+        if tts is None:
+            start=time.monotonic()
+            _load_speaker()
+            print('Speaker ready',round(time.monotonic()-start,2),flush=True)
+    except Exception as exc:
+        print('Speaker preload skipped',type(exc).__name__,flush=True)
+        _release_speech_models()
+    finally:voice_lock.release()
+
+# Only built-in prompts may share their unconverted base between the two voices.
+BUILTIN_LINES=frozenset(("Hey, how’s your day going?", "Hey, how was your day?",
+    "Hey, where should we go this weekend?", "What’s something you learned this week?",
+    "Sorry, I missed that. Could you say it again?", "Want me to slow down or put that another way?"))
+_base_prompts={}
+
+def _base_speech(text):
+    import sherpa_onnx as s
+    _load_speaker()
+    g=s.GenerationConfig()
+    # af (American female), replacing bm_lewis (British male). Both targets
+    # are applied by the same conversion model after the base is released.
+    g.sid=0
+    g.speed=1.0
+    frames=[]
+    for phrase in _speech_chunks(text):
+        a=tts.generate(phrase,g)
+        if not a.sample_rate or not len(a.samples):raise RuntimeError('Speech synthesis returned no samples')
+        frames.append(np.asarray(a.samples,dtype='f4'))
+    if not frames:raise ValueError('请输入试听内容')
+    return np.concatenate(frames),a.sample_rate
+
+def render_voice(id,text,profile):
     if profile['voice'] in ('sample','gpt1','gpt2'):
-        import sherpa_onnx as s
+        text=str(text)[:650].strip()
+        start=time.monotonic()
         with voice_lock:
-            _release_speech_models()
+            ready=time.monotonic()
+            reuse=text in _base_prompts
+            warm=tts is not None
             try:
-                cfg=s.OfflineTtsConfig()
-                folder=Path('models/kokoro-int8-en-v0_19')
-                cfg.model.kokoro=s.OfflineTtsKokoroModelConfig(
-                    str(folder/'model.int8.onnx'),str(folder/'voices.bin'),
-                    str(folder/'tokens.txt'),lexicon='models/lexicon-en-us.txt')
-                cfg.model.num_threads=1
-                tts=s.OfflineTts(cfg)
-                g=s.GenerationConfig()
-                g.sid=10
-                g.speed=1.0
-                frames=[]
-                for phrase in _speech_chunks(str(text)[:650]):
-                    a=tts.generate(phrase,g)
-                    if not a.sample_rate or not len(a.samples):raise RuntimeError('Speech synthesis returned no samples')
-                    frames.append(np.asarray(a.samples,dtype='f4'))
-                if not frames:raise ValueError('请输入试听内容')
-                samples=np.concatenate(frames)
-                sample_rate=a.sample_rate
-                del a,frames
+                samples,sample_rate=_base_prompts[text] if reuse else _base_speech(text)
+                if text in BUILTIN_LINES and samples.nbytes<512000:
+                    _base_prompts[text]=(samples,sample_rate)
             finally:
-                if 'g' in locals():del g
                 _release_speech_models()
+            converted=time.monotonic()
             try:
                 return _timbre_convert(samples,sample_rate,voice_sample(profile,id))
             finally:
                 _release_speech_models()
+                print('Speech timings',dict(queue=round(ready-start,2),base=round(converted-ready,2),
+                    convert=round(time.monotonic()-converted,2),warm=warm,reused=reuse),flush=True)
     import websocket
     token=official_key()
     if not token:raise ValueError("此音色仅支持 OpenAI 官方账户")
@@ -384,6 +420,8 @@ def respond(c,hist,notes,user,pcm,action,emit=None):
         return user,dict(en="Sorry, I missed that last part. Could you say it a bit slower?",zh="最后那部分我没听清，能慢一点再说一遍吗？"),'引导',''
     if c['cloud'] and key():
         try:
+            if c.get('_preload_voice'):
+                threading.Thread(target=warm_speaker,daemon=True).start()
             m=cloud(c,hist,notes,user,pcm,target,action,emit)
             if not isinstance(m,dict) or not m.get('en'):raise ValueError()
             if pcm:user=str(m.get('heard') or '').strip()

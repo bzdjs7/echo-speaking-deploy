@@ -19,7 +19,48 @@ LAN=bootstrap=None
 pair={}
 serial=threading.RLock()
 locks=[threading.RLock() for _ in range(128)]
-from collections import deque
+from collections import deque,OrderedDict
+from concurrent.futures import Future
+import hashlib
+
+# Small in-memory cache only. Never reuse a private line across browser sessions.
+_clips=OrderedDict()
+_rendering={}
+_clip_lock=threading.Lock()
+_clip_budget=4*1024*1024
+
+def speech(owner,i,text,c):
+    if not PUBLIC or c['voice'] not in ('gpt1','gpt2'):
+        return ai.render_voice(i,text,c)
+    text=text.strip()
+    if not text:raise ValueError('请输入朗读内容')
+    scope=None if text in ai.BUILTIN_LINES else (owner,i)
+    key=(scope,c['voice'],hashlib.sha256(text.encode()).digest())
+    with _clip_lock:
+        now=time.monotonic()
+        for k in [k for k,(deadline,_) in _clips.items() if deadline<=now]:del _clips[k]
+        if key in _clips:
+            _clips.move_to_end(key)
+            return _clips[key][1]
+        current=_rendering.get(key)
+        if current is None:
+            if len(_rendering)>=3:raise ValueError('音色合成排队中，请稍后再试')
+            _rendering[key]=future=Future()
+    if current is not None:return current.result()
+    try:
+        data=ai.render_voice(i,text,c)
+        if len(data)<=1024*1024:
+            with _clip_lock:
+                _clips[key]=(time.monotonic()+(900 if scope else 86400),data)
+                while len(_clips)>32 or sum(len(d) for _,d in _clips.values())>_clip_budget:
+                    _clips.popitem(last=False)
+        future.set_result(data)
+        return data
+    except Exception as exc:
+        future.set_exception(exc)
+        raise
+    finally:
+        with _clip_lock:_rendering.pop(key,None)
 usage=deque()
 def allow(owner,ip):
     # Single free instance. Bound total, per-session and per-address API calls.
@@ -98,7 +139,7 @@ def state(i,desktop,owner='local'):
         voices=[v for v in ('gpt1','gpt2') if ((ai.DATA/'voices'/f'{v}.pcm').is_file() or (Path('data/tones')/f'{v}.npy').is_file())]
         if i not in [c['id'] for c in chats]:i=chats[0]['id']
         return dict(public=PUBLIC,chats=chats,current=i,messages=history(db,i),memory=notes(db,i),voices=voices,connected=bool(ai.key()),gateway=ai.gateway(),local=ai.MODEL.exists(),desktop=desktop,lan=bool(LAN),date=stamp())
-def turn(i,data,pcm=None,owner='local',emit=None):
+def turn(i,data,pcm=None,owner='local',emit=None,preload=False):
     with connection(owner) as db:
         c=config(db,i)
         hist=history(db,i,26)
@@ -108,7 +149,8 @@ def turn(i,data,pcm=None,owner='local',emit=None):
     user=str(data.get('text','')).strip()[:1000]
     if action not in ('talk','start','help'):raise ValueError('未知对话操作')
     if not user and not pcm and action not in ('help','start'):raise ValueError('请先说一句英语')
-    user,m,kind,warning=ai.respond(c,hist,facts,user,pcm,action,emit)
+    partner={**c,'_preload_voice':True} if preload and c['voice'] in ('gpt1','gpt2') else c
+    user,m,kind,warning=ai.respond(partner,hist,facts,user,pcm,action,emit)
     if pcm and not user:raise ValueError('没听清，再说一次吧')
     if user:
         c['done']=[p for p in c['patterns'] if p in c['done'] or ai.match(p,user) or p in (m.get('used') or [])]
@@ -220,7 +262,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
         try:
             emit({'stage':'recognizing' if pcm else 'replying'})
-            warning=turn(i,data,pcm,self.owner,emit)
+            warning=turn(i,data,pcm,self.owner,emit,self.headers.get('X-Echo-Playback')=='reference')
             emit({'result':state(i,False,self.owner)|dict(warning=warning)})
         except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):return
         except ValueError as exc:emit({'error':str(exc)[:120]})
@@ -334,8 +376,13 @@ class Handler(BaseHTTPRequestHandler):
                 if v not in ('gpt1','gpt2'):raise ValueError('请选择 gpt1 或 gpt2 试听')
                 ai.voice_sample({'voice':v},i)
                 c={**c,'voice':v}
-            a=ai.render_voice(i,str(data['text'])[:650],c)
-            return self.send(a,'audio/wav')
+            a=speech(owner,i,str(data['text'])[:650],c)
+            self.send(a,'audio/wav')
+            # During hands-free practice with on-device ASR, reuse playback
+            # and listening time to load the base model for the next sentence.
+            if PUBLIC and data.get('warmNext') is True and c['voice'] in ('gpt1','gpt2'):
+                ai.warm_speaker()
+            return
         with locks[hash((owner,i))%len(locks)]:
             if route=='/restore' and PUBLIC:
                 restore(owner,data)

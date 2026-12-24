@@ -62,6 +62,25 @@ class ModelLifecycleTests(unittest.TestCase):
                 self.assertIsNone(engine.vc_ref)
                 self.assertIsNone(engine.vc_converter)
 
+    def test_prewarmed_model_and_shared_base_preserve_both_target_voices(self):
+        from unittest.mock import Mock
+        sherpa=self.fake_sherpa()
+        sherpa.OfflineTts=Mock(wraps=sherpa.OfflineTts)
+        def convert(samples,rate,ref):
+            self.assertIsNone(engine.tts)
+            return ref
+        with patch.dict(sys.modules,sherpa_onnx=sherpa),patch.object(engine,'_base_prompts',{}), \
+                patch.object(engine,'voice_sample',side_effect=lambda c,i:c['voice']), \
+                patch.object(engine,'_timbre_convert',side_effect=convert):
+            engine.warm_speaker()
+            engine.warm_speaker()
+            for v in ('gpt1','gpt2'):
+                self.assertEqual(engine.render_voice(1,'Hey, how’s your day going?',{'voice':v}),v)
+            sherpa.OfflineTts.assert_called_once()
+            self.assertIsNone(engine.tts)
+            engine.render_voice(1,'Private test line',{'voice':'gpt2'})
+            self.assertNotIn('Private test line',engine._base_prompts)
+
     def test_conversion_failure_releases_converter(self):
         def convert(*args):
             engine.vc_ref, engine.vc_converter = object(), object()
