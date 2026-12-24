@@ -11,16 +11,17 @@ function pcm16(samples,rate){
 }
 class Talk {
   ctx=null; stream=null; active=false; token=0; source=null; playing=0
+  clips=new Map()
   unlock(){
-    if(!this.ctx)this.ctx=new (window.AudioContext||window.webkitAudioContext)()
-    if(this.ctx.state!='running')this.ctx.resume()
+    if(!this.ctx||this.ctx.state==='closed')this.ctx=new (window.AudioContext||window.webkitAudioContext)()
+    if(this.ctx.state!='running')this.ctx.resume().catch(()=>{})
     return this.ctx
   }
   cancel(){
     this.playing++
     window.speechSynthesis?.cancel()
     this.source?.stop();this.source=null
-    this.finish?.()
+    this.finish?.();this.finish=null;this.utterance=null
   }
   stop(){
     this.token++;this.active=false;this.cancel();clearTimeout(this.timer)
@@ -68,45 +69,77 @@ class Talk {
         level=.93*level+.07*Math.min(rms,.027);voices=Math.max(0,voices-1)
       }
       if(!start&&chunks.length>Math.ceil(rate*.52/x.length))chunks.shift()
-      if(start&&(now-heard>1550||now-start>48000)){
+      if(start&&(now-heard>900||now-start>48000)){
         this.pause()
         const arr=new Float32Array(chunks.length*x.length)
         chunks.forEach((c,i)=>arr.set(c,i*x.length))
-        onVoice(pcm16(arr,rate))
+        const tail=Math.max(0,Math.floor((now-heard-240)*rate/1000))
+        onVoice(pcm16(arr.subarray(0,arr.length-tail),rate))
       }
     }
   }
-  async play(text,c,strict=false){
+  clip(ctx,c,text){
+    const key=JSON.stringify([c.id,c.voice,text])
+    if(this.clips.has(key))return this.clips.get(key)
+    const pending=request('/speak',{id:c.id,text,voice:c.voice},true)
+      .then(data=>ctx.decodeAudioData(data)).then(buffer=>{
+        if(!buffer.length||!buffer.duration)throw Error('语音为空，请再点一次喇叭')
+        return buffer
+      }).catch(err=>{
+        if(this.clips.get(key)===pending)this.clips.delete(key)
+        throw err
+      })
+    this.clips.set(key,pending)
+    if(this.clips.size>6)this.clips.delete(this.clips.keys().next().value)
+    return pending
+  }
+  async play(text,c,strict=false,started=()=>{}){
     if(!text)return
     this.cancel()
     const id=this.playing
-    const ctx=this.unlock()
     if(!['lower','system'].includes(c.voice)){
+      const ctx=this.unlock()
       try{
-        const data=await request('/speak',{id:c.id,text,...(['gpt1','gpt2'].includes(c.voice)?{voice:c.voice}:{})},true)
-        const buffer=await ctx.decodeAudioData(data)
+        const buffer=['gpt1','gpt2'].includes(c.voice)?await this.clip(ctx,c,text):
+          await ctx.decodeAudioData(await request('/speak',{id:c.id,text},true))
         if(id!==this.playing)return
+        // Safari can suspend a context while a long server-side synthesis is
+        // pending, even when it was unlocked by the original tap.
+        if(ctx.state!=='running')await Promise.race([ctx.resume().catch(()=>{}),new Promise(done=>setTimeout(done,1200))])
+        if(id!==this.playing)return
+        if(ctx.state!=='running')throw Error('语音已就绪，请回到前台再点一次播放')
+        if(!buffer.length||!buffer.duration)throw Error('服务器返回了空语音，请重新试听')
         return await new Promise(resolve=>{
           this.finish=resolve
           const node=this.source=ctx.createBufferSource()
           node.buffer=buffer;node.playbackRate.value=c.speed
-          node.connect(ctx.destination);node.onended=resolve;node.start()
+          node.connect(ctx.destination);node.onended=resolve;node.start();started()
         })
       }catch(err){if(id!==this.playing)return;if(strict)throw err;notice('所选音色暂不可用，改用系统美音')}
     }
     if(!window.speechSynthesis)throw Error('当前浏览器没有朗读功能，请使用 Safari 或 Edge')
     return new Promise((resolve,reject)=>{
       const u=new SpeechSynthesisUtterance(text)
+      this.utterance=u
       const voices=speechSynthesis.getVoices().filter(v=>/^en[-_]US/i.test(v.lang))
       const low=c.voice==='lower'
       const preferred=low?/Alex|David|Guy|Aaron|Daniel|Evan|Tom/i:/Samantha|Aria|Zira|Jenny|Ava|Allison/i
-      u.voice=voices.find(v=>preferred.test(v.name))||voices[0]||null
+      u.voice=voices.find(v=>v.localService&&preferred.test(v.name))||voices.find(v=>v.localService)||voices.find(v=>preferred.test(v.name))||voices[0]||null
       u.lang='en-US';u.rate=.94*c.speed;u.pitch=low?.83:1.02
-      const deadline=setTimeout(()=>{
-        if(id===this.playing){this.cancel();notice('朗读超时，请检查系统语音设置')}
-      },Math.max(12000,text.length*160/c.speed))
+      const timeout=()=>{
+        if(id!==this.playing)return
+        reject(Error('设备未能朗读，请点喇叭重试或检查美式英语语音包'))
+        this.cancel()
+      }
+      let deadline=setTimeout(timeout,3500)
+      u.onstart=()=>{
+        if(id!==this.playing)return
+        clearTimeout(deadline)
+        deadline=setTimeout(timeout,Math.max(12000,text.length*160/c.speed))
+        started()
+      }
       this.finish=u.onend=()=>{clearTimeout(deadline);resolve()}
-      u.onerror=()=>{clearTimeout(deadline);id===this.playing?reject(Error('朗读失败，请检查系统美式英语语音包')):resolve()}
+      u.onerror=()=>{clearTimeout(deadline);id===this.playing?reject(Error('朗读被中断，请点喇叭重试或检查系统语音设置')):resolve()}
       if(speechSynthesis.paused)speechSynthesis.resume()
       speechSynthesis.speak(u)
     })

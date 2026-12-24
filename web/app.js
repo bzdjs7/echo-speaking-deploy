@@ -1,5 +1,6 @@
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)]
 const paths={
+loading:'M20 12a8 8 0 1 1-8-8',
 panel:'M4 4h16q1 0 1 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 1-2M9 4v16',
 plus:'M5 12h14M12 5v14',search:'M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0M15.5 15.5 21 21',
 brain:'M12 6a3 3 0 0 0-6-.2A4 4 0 0 0 4 12a4 4 0 0 0 2 6 3 3 0 0 0 6 0V6a3 3 0 0 1 6-.2 4 4 0 0 1 2 6.2 4 4 0 0 1-2 6 3 3 0 0 1-6 0M6 6q0 3 2 3M4 12q2-1 3 1M18 6q0 3-2 3m4 3q-2-1-3 1M9 16q3-1 3-4 0 3 3 4',
@@ -34,16 +35,38 @@ function notice(s){
   spot.hidden=false;spot.textContent=s
   timer=setTimeout(()=>spot.hidden=true,4600)
 }
-async function request(path,data={},audio=false){
-  const answer=await transport(path,data,audio)
+async function request(path,data={},audio=false,onEvent){
+  const answer=await transport(path,data,audio,onEvent)
   if(answer.public)return deviceHistory.save(answer,transport)
   return answer
 }
-async function transport(path,data={},audio=false){
+async function readEvents(response,onEvent){
+  const reader=response.body.getReader(), decoder=new TextDecoder()
+  let pending='',result
+  while(true){
+    const {value,done}=await reader.read()
+    pending+=decoder.decode(value,{stream:!done})
+    const lines=pending.split('\n')
+    pending=done?'':lines.pop()
+    for(const line of lines){
+      if(!line.trim())continue
+      const event=JSON.parse(line)
+      if(event.error)throw Error(event.error)
+      if(event.result)result=event.result
+      else onEvent(event)
+    }
+    if(done)break
+  }
+  if(!result)throw Error('连接中断，请刷新查看最新对话')
+  return result
+}
+async function transport(path,data={},audio=false,onEvent){
   let binary=data instanceof Int16Array
-  const r=await fetch(path,{method:'POST',headers:{'X-Echo':'1','Content-Type':binary?'application/octet-stream':'application/json','X-Chat':chat?.id||0,'X-Last':last?.id||0},
+  const live=onEvent&&state?.public&&window.ReadableStream&&window.TextDecoder
+  const r=await fetch(path,{method:'POST',headers:{'X-Echo':'1',Accept:live?'application/x-ndjson':'*/*','Content-Type':binary?'application/octet-stream':'application/json','X-Chat':chat?.id||0,'X-Last':last?.id||0},
     body:binary?data:JSON.stringify({id:chat?.id,...data})})
   if(audio&&r.ok)return r.arrayBuffer()
+  if(live&&r.ok&&r.headers.get('content-type')?.includes('application/x-ndjson'))return readEvents(r,onEvent)
   let json=await r.json().catch(()=>{throw Error('服务正在重新连接，请稍后再试')})
   if(json.reload){
     if(chat&&path!=='/restore'&&path!=='/history')await refresh(chat.id)
@@ -69,13 +92,44 @@ function pairScreen(){
   modal('连接电脑上的 Echo','<p>请在电脑「手机端安装」获取一次性配对码。若要安装，请先用 Safari 分享菜单添加到主屏幕，再从图标打开。</p><form id="pair"><input required inputmode="numeric" placeholder="8 位配对码" maxlength="8"><button class="primary">配对并继续</button></form>','pair')
   $('#pair').onsubmit=async e=>{e.preventDefault();await request('/pair',{code:$('#pair input').value});closeModal();refresh(current())}
 }
+function customVoice(){return state?.public&&['gpt1','gpt2'].includes(chat.voice)}
+function fastVoice(){return customVoice()&&!!window.speechSynthesis&&localStorage['echoPlayback.'+chat.id]!=='custom'}
+function playbackProfile(){return fastVoice()?{...chat,voice:'system'}:chat}
+function renderVoiceMode(){
+  const b=$('#voiceMode')
+  b.hidden=!customVoice()
+  if(b.hidden)return
+  const fast=fastVoice()
+  b.dataset.fast=String(fast)
+  b.textContent=fast?'快速 · 系统美音':'音色 · '+chat.voice
+  b.title=fast?'切换到 '+chat.voice+'，合成可能需要一分钟':'切换到快速系统美音'
+  b.setAttribute('aria-label',b.textContent+'，'+b.title)
+}
+$('#voiceMode').onclick=()=>{
+  if(!window.speechSynthesis)return notice('此浏览器不支持系统朗读，请用 Safari 或 Edge')
+  const fast=!fastVoice(),replay=['loading','speaking'].includes(mode)
+  localStorage['echoPlayback.'+chat.id]=fast?'fast':'custom'
+  renderVoiceMode()
+  notice(fast?'快速对练使用设备美音，人物音色已保留':chat.voice+' 每句需等待合成，可随时切回快速模式')
+  if(replay&&!pending.has(chat.id))say()
+}
 function setMode(m,tip){
   mode=m;document.body.dataset.mode=m
+  const loading=m==='loading',speaking=m==='speaking',busy=m==='thinking'
+  const listen=$('#listen')
+  listen.disabled=busy||!chat
+  listen.innerHTML=icon(loading?'loading':speaking?'stop':'volume')
+  listen.setAttribute('aria-busy',String(loading))
+  listen.setAttribute('aria-pressed',String(speaking))
+  listen.title=loading?'正在准备语音':speaking?'停止播放':'重听'
+  listen.setAttribute('aria-label',listen.title)
+  $('#voiceMode').disabled=pending.has(chat?.id)
   $('#status').textContent=tip||({idle:$('#typing').hidden?'点击麦克风，开始对练':'按回车发送',speaking:chat.name+' 正在说话',thinking:chat.name+' 正在想…',listening:'正在听 · 点击停止对练'})[m]
-  $('#mic').innerHTML=icon(talk.active||m==='speaking'?'stop':'mic')
-  $('#mic').title=talk.active?'结束对练':m==='speaking'?'停止播放':'开始对练'
+  $('#mic').innerHTML=icon(talk.active||speaking||loading?'stop':'mic')
+  $('#mic').title=talk.active?'结束对练':speaking||loading?'停止播放':'开始对练'
   $('#mic').setAttribute('aria-label',$('#mic').title)
-  $('#send').disabled=$('#mic').disabled=m==='thinking'&&!talk.active
+  $('#send').disabled=pending.has(chat?.id)||busy
+  $('#mic').disabled=busy&&!talk.active
   updateFace()
 }
 function updateFace(){
@@ -98,9 +152,10 @@ function list(){
     if(el.classList.contains('edit'))person()
   })
 }
-function apply(s){
+function apply(s,keepMode=false){
   state=s;chat=s.chats.find(c=>c.id===s.current);last=s.messages.at(-1)
   localStorage.echoChat=chat.id
+  renderVoiceMode()
   list()
   $('#sprite').setAttribute('aria-label',chat.name+' · 编辑人物和音色')
   $('#who strong').textContent=chat.name
@@ -120,7 +175,8 @@ function apply(s){
   $('#hintBox').hidden=!last.tip
   $('#hintBox').textContent=last.tip||''
   if(chat.translation&&!last.zh)translate(last)
-  setMode(pending.has(chat.id)?'thinking':'idle')
+  if(!keepMode)setMode(pending.has(chat.id)?'thinking':'idle')
+  else{$('#voiceMode').disabled=false;$('#send').disabled=false}
   if(s.warning)notice(s.warning)
   if(last.kind==='本地'&&chat.cloud&&state.connected&&s.warning)$('#provider').textContent='本地对练'
   if(state.public){
@@ -163,14 +219,27 @@ function wait(n=0){
     await submit({action:'help'},n+1)
   })
 }
+async function playLine(text,g){
+  talk.pause()
+  const c=playbackProfile()
+  const custom=['gpt1','gpt2'].includes(c.voice)
+  setMode('loading',custom?'正在准备 '+c.voice+' · 可切换快速美音':'正在启动朗读…')
+  try{
+    await talk.play(text,c,custom,()=>{if(g===generation)setMode('speaking')})
+    return true
+  }catch(e){
+    if(g===generation){stopTalk('朗读未开始 · 点喇叭重试');notice(e.message)}
+    return false
+  }
+}
+function afterLine(g,n,check=true){
+  if(g!==generation)return
+  if(talk.active&&check){setTimeout(()=>{if(g===generation)wait(n)},130)}
+  else setMode('idle')
+}
 async function say(text=last.text,n=0,check=true){
   const g=++generation
-  talk.pause()
-  setMode('speaking')
-  try{await talk.play(text,chat)}catch(e){if(g===generation)notice(e.message)}
-  if(g!==generation)return
-  if(talk.active&&check){setTimeout(()=>{if(g===generation)wait(n)},300)}
-  else setMode('idle')
+  if(await playLine(text,g))afterLine(g,n,check)
 }
 async function submit(payload,n=0){
   const id=chat.id
@@ -179,12 +248,32 @@ async function submit(payload,n=0){
   talk.cancel();talk.pause()
   pending.add(id);list();setMode('thinking');$('#hintBox').hidden=true
   try{
-    const s=payload instanceof Int16Array?await request('/voice',payload):await request('/turn',{last:last.id,...payload})
+    const binary=payload instanceof Int16Array
+    let early,heard=payload.text
+    if(binary)setMode('thinking','正在听清你说的话…')
+    function progress(event){
+      if(g!==generation||v!==view||chat.id!==id||dialog.open)return
+      if(event.heard){heard=event.heard;setMode('thinking')}
+      if(heard){
+        $('#last').hidden=false
+        $('#last').textContent='我  ·  '+heard
+      }
+      if(event.en&&!early){
+        $('h1').textContent=event.en
+        $('#zh').textContent=''
+        if(!customVoice()||fastVoice())early=playLine(event.en,g)
+      }
+    }
+    progress({})
+    const s=await request(binary?'/voice':'/turn',binary?payload:{last:last.id,...payload},false,progress)
     pending.delete(id)
     if(chat.id!==id)return
     if(v!==view){await refresh(id);return}
-    apply(s)
-    if(g===generation&&!dialog.open)await say(last.text,n)
+    apply(s,!!early&&g===generation)
+    if(g===generation&&!dialog.open){
+      if(early){if(await early)afterLine(g,n)}
+      else await say(last.text,n)
+    }
   }catch(e){
     pending.delete(id)
     if(chat.id!==id)return
@@ -193,16 +282,24 @@ async function submit(payload,n=0){
       $('#hintBox').hidden=false;$('#hintBox').textContent='没听清，可以再说一次吗？'
       await say('Sorry, I missed that. Could you say it again?',1)
     }else{stopTalk();notice(e.message)}
-  }finally{pending.delete(id);list()}
+  }finally{list()}
 }
 $('#mic').onclick=async()=>{
-  if(talk.active||mode==='speaking'){stopTalk('已暂停 · 点击继续');return}
+  if(talk.active||mode==='speaking'||mode==='loading'){stopTalk('已暂停 · 点击继续');return}
   if(mode==='thinking')return
   setMode('thinking','正在连接麦克风…')
   try{if(await talk.begin())await say()}
   catch(e){stopTalk();notice(e.name==='NotAllowedError'?'请允许麦克风权限，也可以点左侧键盘输入':e.name==='NotFoundError'?'未检测到麦克风，请连接设备或使用键盘':e.message)}
 }
-$('#listen').onclick=()=>mode==='speaking'?stopTalk():mode!=='thinking'&&say()
+$('#listen').onclick=()=>{
+  if(!chat||mode==='thinking')return
+  if(mode==='loading'){
+    talk.unlock()
+    return notice(fastVoice()||!customVoice()?'正在启动朗读，请稍候':'正在合成，可点右侧音色按钮切换快速美音')
+  }
+  if(mode==='speaking')return stopTalk()
+  say()
+}
 $('#slow').onclick=async()=>{if(mode==='thinking')return;stopTalk();const speeds=[.75,.9,1,1.1,1.2];await save({speed:speeds[(speeds.indexOf(chat.speed)+1)%speeds.length]});await say()}
 $('#trans').onclick=()=>{if($('#zh').textContent){$('#zh').textContent='';last.counter=(last.counter||0)+1;$('#trans').classList.remove('on')}else translate(last,true)}
 $('#hint').onclick=()=>{
@@ -246,8 +343,8 @@ function person(fresh=false){
       const selected={...chat,voice}
       button.disabled=true;status.textContent='正在合成 '+voice+'…'
       try{
-        await talk.play('Hey, how was your day?',selected,true)
-        status.textContent='试听结束'
+        await talk.play('Hey, how was your day?',selected,true,()=>status.textContent='正在试听 '+voice)
+        if($('#voice')?.value===voice)status.textContent='试听结束'
       }catch(err){status.textContent=err.message||'暂时未能合成，请稍后重试'}
       finally{button.disabled=false}
     }
@@ -259,6 +356,7 @@ function person(fresh=false){
     $('#voiceId').hidden=$('#voice').value!=='custom'
     if($('#previewVoice'))$('#previewVoice').disabled=!['gpt1','gpt2'].includes($('#voice').value)
     if($('#previewStatus'))$('#previewStatus').textContent=''
+    if($('#previewVoice'))$('#previewVoice').title='用所选人物音色试听'
     talk.cancel()
   }
   $('#voice').onchange()
@@ -266,7 +364,9 @@ function person(fresh=false){
     e.preventDefault()
     const changes={pet,name:$('#name').value,role:$('#role').value,bio:$('#bio').value,voice:$('#voice').value==='custom'?$('#voiceId').value:$('#voice').value}
     if(!['system','lower','sample','gpt1','gpt2'].includes(changes.voice)&&!state.connected){notice('请先在电脑设置中连接 OpenAI');return}
+    const choseVoice=fresh||changes.voice!==chat.voice
     if(fresh){$('#filter').value='';apply(await request('/new',changes))}else await save(changes)
+    if(customVoice()&&choseVoice){localStorage['echoPlayback.'+chat.id]='custom';renderVoiceMode()}
     closeModal();hideSidebar()
   }
   if(!fresh){
@@ -325,7 +425,7 @@ function historyPanel(){
   show(state.messages);dialog.scrollTop=dialog.scrollHeight
 }
 $('#history').onclick=historyPanel
-dialog.addEventListener('close',()=>{talk.cancel();if(chat&&mode==='speaking')setMode('idle')})
+dialog.addEventListener('close',()=>{talk.cancel();if(chat&&['loading','speaking'].includes(mode))setMode('idle')})
 function settings(){
   modal('对练设置','<label>对话模型<select id="cloud"><option value="0">本地 · Qwen 2.5 + Vosk</option><option value="1">GPT · 文字理解 + 本地听音</option></select></label><p>本地模式不上传对话，仅做自然复述和听不清提醒。GPT 模式会把近期对话、相关记忆和本轮识别文字发至网关，按服务用量计费。原始语音只在电脑本地识别。AI 语音仅用于练习。</p><label class="check"><input type="checkbox" id="coach" '+(chat.coach?'checked':'')+'>自然纠音 · 先回应内容，再示范读法</label><label class="check"><input type="checkbox" id="translation" '+(chat.translation?'checked':'')+'>自动显示中文翻译</label><label>沉默多久后主动接话<select id="wait">'+[8,14,20,30,45,0].map(x=>'<option value="'+x+'">'+(x?x+' 秒':'不主动接话')+'</option>').join('')+'</select></label><label>朗读速度<select id="speed">'+[.75,.9,1,1.1,1.2].map(s=>'<option value="'+s+'">'+s+'×</option>').join('')+'</select></label><button class="primary" id="save">保存当前对话设置</button><div class="row"><button id="customize" class="link">人物和音色</button><button class="link" id="reference">上传参考录音</button></div><hr><h3>GPT 服务 · '+(state.connected?'已连接':'未配置')+'</h3>'+(state.desktop?'<p>当前使用已授权的 GPT 网关。密钥由 Windows 当前账户加密保存在这台电脑上，聊天内容会发送到该服务并按其规则计费。</p><input id="key" type="password" autocomplete="off" placeholder="sk-…"><div class="row"><button class="secondary" id="connect">保存密钥</button><button class="red" id="disconnect">删除本地密钥</button></div>':'<p>请在电脑上配置 GPT 服务。</p>'))
   if(state.public){
@@ -384,6 +484,7 @@ window.addEventListener('pagehide',()=>stopTalk())
 window.addEventListener('keydown',e=>{if(e.key==='Escape'&&!dialog.open){stopTalk();hideSidebar()}})
 $('#status').textContent='正在连接 Echo，首次启动可能需要约一分钟…'
 $('#mic').disabled=true
+$('#listen').disabled=true
 refresh(current()).catch(()=>{
   $('#status').textContent='连接未完成，请刷新页面'
   notice('暂时无法连接 Echo，请稍后重试')

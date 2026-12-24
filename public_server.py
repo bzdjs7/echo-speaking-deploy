@@ -98,7 +98,7 @@ def state(i,desktop,owner='local'):
         voices=[v for v in ('gpt1','gpt2') if ((ai.DATA/'voices'/f'{v}.pcm').is_file() or (Path('data/tones')/f'{v}.npy').is_file())]
         if i not in [c['id'] for c in chats]:i=chats[0]['id']
         return dict(public=PUBLIC,chats=chats,current=i,messages=history(db,i),memory=notes(db,i),voices=voices,connected=bool(ai.key()),gateway=ai.gateway(),local=ai.MODEL.exists(),desktop=desktop,lan=bool(LAN),date=stamp())
-def turn(i,data,pcm=None,owner='local'):
+def turn(i,data,pcm=None,owner='local',emit=None):
     with connection(owner) as db:
         c=config(db,i)
         hist=history(db,i,26)
@@ -108,7 +108,7 @@ def turn(i,data,pcm=None,owner='local'):
     user=str(data.get('text','')).strip()[:1000]
     if action not in ('talk','start','help'):raise ValueError('未知对话操作')
     if not user and not pcm and action not in ('help','start'):raise ValueError('请先说一句英语')
-    user,m,kind,warning=ai.respond(c,hist,facts,user,pcm,action)
+    user,m,kind,warning=ai.respond(c,hist,facts,user,pcm,action,emit)
     if pcm and not user:raise ValueError('没听清，再说一次吧')
     if user:
         c['done']=[p for p in c['patterns'] if p in c['done'] or ai.match(p,user) or p in (m.get('used') or [])]
@@ -203,6 +203,31 @@ def lan(enable,renew=True):
         return dict(code=pair['code'],sha=pair['sha'],url=url,app=qr(url),cert=qr(f'http://{ip}:{PORT+2}/Echo.cer'))
 
 class Handler(BaseHTTPRequestHandler):
+    def live_turn(self,i,data,pcm):
+        self.protocol_version='HTTP/1.1'
+        self.close_connection=True
+        self.send_response(200)
+        self.send_header('Content-Type','application/x-ndjson; charset=utf-8')
+        self.send_header('Cache-Control','no-store, no-transform')
+        self.send_header('X-Accel-Buffering','no')
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('Transfer-Encoding','chunked')
+        self.send_header('Connection','close')
+        self.end_headers()
+        def emit(event):
+            line=json.dumps(event,ensure_ascii=False).encode()+b'\n'
+            self.wfile.write(b'%x\r\n'%len(line)+line+b'\r\n')
+            self.wfile.flush()
+        try:
+            emit({'stage':'recognizing' if pcm else 'replying'})
+            warning=turn(i,data,pcm,self.owner,emit)
+            emit({'result':state(i,False,self.owner)|dict(warning=warning)})
+        except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):return
+        except ValueError as exc:emit({'error':str(exc)[:120]})
+        except Exception as exc:
+            print('live turn',type(exc).__name__,flush=True)
+            emit({'error':'对话未完成，请重试'})
+        self.wfile.write(b'0\r\n\r\n')
     def log_message(self,*a):pass
     def send(self,obj,typ='application/json',code=200,cookie=None):
         if not isinstance(obj,bytes):obj=json.dumps(obj,ensure_ascii=False).encode()
@@ -286,6 +311,16 @@ class Handler(BaseHTTPRequestHandler):
             (ai.DATA/'gateway.enabled').unlink(missing_ok=True)
             return self.send(state(i,True))
         warning=''
+        # Waiting for a long voice render must not lock the conversation database.
+        if route=='/speak':
+            with connection(owner) as db:c=config(db,i)
+            if 'voice' in data:
+                v=str(data['voice'])
+                if v not in ('gpt1','gpt2'):raise ValueError('请选择 gpt1 或 gpt2 试听')
+                ai.voice_sample({'voice':v},i)
+                c={**c,'voice':v}
+            a=ai.render_voice(i,str(data['text'])[:650],c)
+            return self.send(a,'audio/wav')
         with locks[hash((owner,i))%len(locks)]:
             if route=='/restore' and PUBLIC:
                 restore(owner,data)
@@ -299,15 +334,10 @@ class Handler(BaseHTTPRequestHandler):
                     i=create(db,profile({'cloud':PUBLIC or ai.gateway(),**data}))
             else:
                 with connection(owner) as db:c=config(db,i)
-                if route in ('/turn','/voice'):warning=turn(i,data,raw if binary else None,self.owner)
-                elif route=='/speak':
-                    if 'voice' in data:
-                        v=str(data['voice'])
-                        if v not in ('gpt1','gpt2'):raise ValueError('请选择 gpt1 或 gpt2 试听')
-                        ai.voice_sample({'voice':v},i)
-                        c={**c,'voice':v}
-                    a=ai.render_voice(i,str(data['text'])[:650],c)
-                    return self.send(a,'audio/wav')
+                if route in ('/turn','/voice'):
+                    if PUBLIC and self.headers.get('Accept')=='application/x-ndjson':
+                        return self.live_turn(i,data,raw if binary else None)
+                    warning=turn(i,data,raw if binary else None,self.owner)
                 elif route=='/sample':
                     if not 3*32000<=n<=25*32000 or n%2:raise ValueError('请提供 3 到 25 秒的录音')
                     if np_peak(raw)<500:raise ValueError('录音声音太小，请重新选择')

@@ -12,6 +12,19 @@ import public_engine as engine
 
 
 class ModelLifecycleTests(unittest.TestCase):
+    def test_public_reuses_model_but_not_decoder(self):
+        from unittest.mock import Mock
+        vosk=Mock()
+        vosk.KaldiRecognizer.return_value.FinalResult.return_value='{"text":"test"}'
+        with patch.dict(sys.modules,vosk=vosk),patch.dict(os.environ,ECHO_PUBLIC='1'):
+            engine.warm_recognizer()
+            engine.transcribe(b'\0\0')
+            engine.transcribe(b'\0\0')
+            self.assertEqual(vosk.Model.call_count,1)
+            self.assertEqual(vosk.KaldiRecognizer.call_count,2)
+            engine._release_speech_models()
+            self.assertIsNone(engine.asr)
+
     def setUp(self):
         engine.tts = engine.vc_ref = engine.vc_converter = engine.asr = None
 

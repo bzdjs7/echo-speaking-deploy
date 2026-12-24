@@ -1,5 +1,6 @@
 """Exercise public voice selection with silent fixture bytes and mocked inference."""
 import importlib
+import json
 import os
 import sys
 import tempfile
@@ -44,6 +45,40 @@ class PublicVoiceApiTests(unittest.TestCase):
 
     def tearDown(self):
         self.session.close()
+
+    def test_live_text_and_voice(self):
+        def mock_cloud(c,hist,notes,user,pcm,target,action,emit):
+            emit({'en':'How was your walk?'})
+            return {'en':'How was your walk?','zh':'散步怎么样？'}
+        with patch.object(engine,'gateway',return_value=True),patch.object(engine,'key',return_value='test'), \
+                patch.object(engine,'transcribe',return_value=('I took a walk',[])),patch.object(engine,'cloud',side_effect=mock_cloud):
+            for path in ('/turn','/voice'):
+                headers={'Accept':'application/x-ndjson','X-Chat':'1'}
+                kwargs={'json':{'id':1,'text':'I took a walk'}} if path=='/turn' else {'data':b'\0\0'}
+                r=self.session.post(self.url+path,headers=headers,timeout=4,**kwargs)
+                self.assertIn('application/x-ndjson',r.headers['Content-Type'])
+                rows=[json.loads(line) for line in r.iter_lines()]
+                if path=='/voice':self.assertEqual(rows[1]['heard'],'I took a walk')
+                self.assertEqual(rows[-2]['en'],rows[-1]['result']['messages'][-1]['text'])
+                self.assertEqual(rows[-1]['result']['messages'][-1]['kind'],'GPT')
+
+    def test_reply_before_metadata(self):
+        events=[]
+        def lines(chunk_size):
+            for text in ['{"en":"Say \\"','hi\\".",','"zh":"打招呼"}']:
+                yield b'data: '+json.dumps({'choices':[{'delta':{'content':text}}]}).encode()
+                if text.endswith(','):self.assertEqual(events,[{'en':'Say "hi".'}])
+        response=type('Stream',(),{'headers':{'Content-Type':'text/event-stream'},'iter_lines':staticmethod(lines)})()
+        result=json.loads(engine.read_reply(response,events.append))
+        self.assertEqual(result['zh'],'打招呼')
+        self.assertEqual(len(events),1)
+
+    def test_broken_metadata_retains_english(self):
+        def lines(chunk_size):
+            yield b'data: '+json.dumps({'choices':[{'delta':{'content':'{"en":"Hey!",'}}]}).encode()
+            raise requests.ConnectionError()
+        response=type('Stream',(),{'headers':{'Content-Type':'text/event-stream'},'iter_lines':staticmethod(lines)})()
+        self.assertEqual(json.loads(engine.read_reply(response,lambda e:None)),{'en':'Hey!'})
 
     def test_both_voices_can_be_previewed_without_saving_character(self):
         fixture=engine.wave_bytes(b'\0\0'*160)
