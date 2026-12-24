@@ -3,7 +3,7 @@ numpy>=2,<3
 cryptography>=43,<46
 qrcode>=8,<9
 vosk==0.3.45
-sherpa-onnx>=1.12,<2
+sherpa-onnx==2.0.4
 onnxruntime>=1.23,<2
 soundfile>=0.12,<1
 websocket-client>=1.8,<2

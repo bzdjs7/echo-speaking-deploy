@@ -108,7 +108,7 @@ def render_voice(id,text,profile):
                     folder=Path('models/kokoro-int8-en-v0_19')
                     cfg.model.kokoro=s.OfflineTtsKokoroModelConfig(
                         str(folder/'model.int8.onnx'),str(folder/'voices.bin'),
-                        str(folder/'tokens.txt'),lexicon='models/lexicon-en-us.txt',data_dir=str(folder/'espeak-ng-data'))
+                        str(folder/'tokens.txt'),lexicon='models/lexicon-en-us.txt')
                     cfg.model.num_threads=1
                     tts=s.OfflineTts(cfg)
                 g=s.GenerationConfig()
