@@ -100,25 +100,27 @@ def _timbre_convert(samples,rate,ref_path):
 def render_voice(id,text,profile):
     global tts
     if profile['voice'] in ('sample','gpt1','gpt2'):
-        import sherpa_onnx as s
+        import sherpa_onnx as s, gc
         with voice_lock:
-            if tts is None:
-                cfg=s.OfflineTtsConfig()
-                names='lm_flow.int8.onnx lm_main.int8.onnx encoder.onnx decoder.int8.onnx text_conditioner.onnx vocab.json token_scores.json'
-                cfg.model.pocket=s.OfflineTtsPocketModelConfig(*['models/pocket/'+n for n in names.split()],voice_embedding_cache_capacity=0)
-                cfg.model.num_threads=4
-                tts=s.OfflineTts(cfg)
-            g=s.GenerationConfig()
-            g.num_steps=5
-            ref=voice_sample(profile,id)
-            if profile['voice'] in ('sample','gpt1','gpt2'):
-                # Use a neutral US-English seed for pronunciation, then convert only its timbre.
-                seed=Path('design/example.wav')
-                with wave.open(str(seed),'rb') as wf:
-                    g.reference_audio=np.frombuffer(wf.readframes(wf.getnframes()),np.int16).astype('f')/32768
-                    g.reference_sample_rate=wf.getframerate()
-                a=tts.generate(text,g)
-                return _timbre_convert(a.samples,a.sample_rate,ref)
+            try:
+                if tts is None:
+                    cfg=s.OfflineTtsConfig()
+                    folder=Path('models/kokoro-int8-en-v0_19')
+                    cfg.model.kokoro=s.OfflineTtsKokoroModelConfig(
+                        str(folder/'model.int8.onnx'),str(folder/'voices.bin'),
+                        str(folder/'tokens.txt'),lexicon='models/lexicon-en-us.txt')
+                    cfg.model.num_threads=1
+                    tts=s.OfflineTts(cfg)
+                g=s.GenerationConfig()
+                g.sid=10
+                g.speed=1.0
+                a=tts.generate(str(text)[:650],g)
+            finally:
+                # Keep the TTS and voice-conversion models from occupying memory at the same time.
+                tts=None
+                if 'g' in locals():del g
+                gc.collect()
+            return _timbre_convert(a.samples,a.sample_rate,voice_sample(profile,id))
     import websocket
     token=official_key()
     if not token:raise ValueError("此音色仅支持 OpenAI 官方账户")
