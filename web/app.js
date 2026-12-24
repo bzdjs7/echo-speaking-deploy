@@ -23,6 +23,7 @@ const E=escapeHtml
 for(let i=0;i<23;i++)$('#twinkles').insertAdjacentHTML('beforeend','<em style="left:'+((i*37+7)%98)+'%;top:'+((i*53+21)%57)+'%;animation-delay:-'+i*.73+'s"></em>')
 $$('.sound').forEach(el=>el.innerHTML=[7,16,30,19,41,27,13,20,8,4].map((n,i)=>'<span style="--size:'+n+'px;--delay:-'+i*.16+'s"></span>').join(''))
 const dialog=$('dialog'),box=$('#body'),talk=new Talk()
+dialog.addEventListener('close',()=>talk.cancel())
 let state,chat,last,mode='idle',view=0,timer,screen='',pending=new Set(),generation=0
 const current=()=>Number(localStorage.echoChat)||1
 
@@ -238,10 +239,28 @@ function person(fresh=false){
     if($('#sample'))$('#sample').remove()
     if(fresh)box.lastElementChild.remove()
   }
+  if(state.public&&(state.voices||[]).length){
+    $('#voice').closest('label').insertAdjacentHTML('afterend','<div class="row"><button type="button" class="secondary" id="previewVoice">试听所选音色</button><span id="previewStatus" role="status" aria-live="polite"></span></div><p>gpt1、gpt2 是两段已授权的参考音色。免费服务器合成较慢，首次试听可能需要约 1–2 分钟。音色为 AI 合成，无法逐一复现原录音中的呼吸和情绪。</p>')
+    $('#previewVoice').onclick=async()=>{
+      const button=$('#previewVoice'), status=$('#previewStatus'), voice=$('#voice').value
+      const selected={...chat,voice}
+      button.disabled=true;status.textContent='正在合成 '+voice+'…'
+      try{
+        await talk.play('Hey, how was your day?',selected,true)
+        status.textContent='试听结束'
+      }catch(err){status.textContent=err.message||'暂时未能合成，请稍后重试'}
+      finally{button.disabled=false}
+    }
+  }
   $$('#personForm .avatar').forEach((el,i)=>el.onclick=()=>{$$('.chosen').forEach(b=>b.classList.remove('chosen'));pet=i;el.classList.add('chosen')})
   $$('.chip').forEach(b=>b.onclick=()=>$('#role').value=b.textContent)
   $('#voice').value=c.voice.startsWith('voice_')?'custom':c.voice
-  $('#voice').onchange=()=>$('#voiceId').hidden=$('#voice').value!=='custom'
+  $('#voice').onchange=()=>{
+    $('#voiceId').hidden=$('#voice').value!=='custom'
+    if($('#previewVoice'))$('#previewVoice').disabled=!['gpt1','gpt2'].includes($('#voice').value)
+    if($('#previewStatus'))$('#previewStatus').textContent=''
+    talk.cancel()
+  }
   $('#voice').onchange()
   $('#personForm').onsubmit=async e=>{
     e.preventDefault()

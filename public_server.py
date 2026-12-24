@@ -301,6 +301,11 @@ class Handler(BaseHTTPRequestHandler):
                 with connection(owner) as db:c=config(db,i)
                 if route in ('/turn','/voice'):warning=turn(i,data,raw if binary else None,self.owner)
                 elif route=='/speak':
+                    if 'voice' in data:
+                        v=str(data['voice'])
+                        if v not in ('gpt1','gpt2'):raise ValueError('请选择 gpt1 或 gpt2 试听')
+                        ai.voice_sample({'voice':v},i)
+                        c={**c,'voice':v}
                     a=ai.render_voice(i,str(data['text'])[:650],c)
                     return self.send(a,'audio/wav')
                 elif route=='/sample':

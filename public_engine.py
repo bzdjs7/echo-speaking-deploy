@@ -1,13 +1,13 @@
 """Local inference and the optional OpenAI backend. No cloud calls in local mode."""
 from pathlib import Path
-import base64, io, json, os, re, threading, time, wave, urllib.parse
+import base64, gc, io, json, os, re, threading, time, wave, urllib.parse
 from datetime import datetime
 import numpy as np
 import requests, vault
 
 local_lock=threading.Lock()
-voice_lock=threading.Lock()
-recognition_lock=threading.Lock()
+# ASR, TTS and voice conversion share the free instance's memory allowance.
+voice_lock=recognition_lock=threading.Lock()
 llm=asr=tts=vc_ref=vc_converter=None
 DATA=Path(os.environ.get('ECHO_DATA','data'))
 DATA.mkdir(exist_ok=True)
@@ -39,17 +39,47 @@ def wave_bytes(raw,rate=16000):
         w.writeframes(raw)
     return f.getvalue()
 
+def _release_speech_models():
+    global asr,tts,vc_ref,vc_converter
+    asr=tts=vc_ref=vc_converter=None
+    gc.collect()
+    if os.name=='posix':
+        # Return freed ONNX allocations to Linux before loading the next model.
+        import ctypes
+        trim=getattr(ctypes.CDLL(None),'malloc_trim',None)
+        if trim is not None:trim(0)
+
+def _speech_chunks(text,limit=12):
+    """Keep individual inference batches short, retaining every spoken word."""
+    words=str(text).strip().split()
+    chunks=[]
+    while words:
+        take=min(limit,len(words))
+        if len(words)>limit:
+            for index in range(take-1,3,-1):
+                if re.search(r'[,.!?;:]$',words[index]):
+                    take=index+1
+                    break
+        chunks.append(' '.join(words[:take]))
+        del words[:take]
+    return chunks
+
 def transcribe(pcm):
     global asr
     import vosk
     with recognition_lock:
-        if asr is None:
+        _release_speech_models()
+        rec=None
+        try:
             vosk.SetLogLevel(-1)
             asr=vosk.Model('models/vosk-model-small-en-us-0.15')
-        rec=vosk.KaldiRecognizer(asr,16000)
-        rec.SetWords(True)
-        rec.AcceptWaveform(pcm)
-        r=json.loads(rec.FinalResult())
+            rec=vosk.KaldiRecognizer(asr,16000)
+            rec.SetWords(True)
+            rec.AcceptWaveform(pcm)
+            r=json.loads(rec.FinalResult())
+        finally:
+            rec=None
+            _release_speech_models()
     return r.get('text',''),[w['word'] for w in r.get('result',[]) if w['conf']<.57]
 
 def voice_path(id):
@@ -81,7 +111,9 @@ def _timbre_convert(samples,rate,ref_path):
     global vc_ref,vc_converter
     import onnxruntime as ort
     if vc_ref is None:
-        opts=ort.SessionOptions();opts.inter_op_num_threads=2;opts.intra_op_num_threads=4
+        opts=ort.SessionOptions();opts.inter_op_num_threads=1;opts.intra_op_num_threads=1
+        opts.enable_cpu_mem_arena=False
+        opts.enable_mem_pattern=False
         vc_ref=ort.InferenceSession('models/tone/tone_ref_encoder.onnx',sess_options=opts,providers=['CPUExecutionProvider'])
         vc_converter=ort.InferenceSession('models/tone/tone_converter.onnx',sess_options=opts,providers=['CPUExecutionProvider'])
     src=_resample(samples,rate)
@@ -100,27 +132,36 @@ def _timbre_convert(samples,rate,ref_path):
 def render_voice(id,text,profile):
     global tts
     if profile['voice'] in ('sample','gpt1','gpt2'):
-        import sherpa_onnx as s, gc
+        import sherpa_onnx as s
         with voice_lock:
+            _release_speech_models()
             try:
-                if tts is None:
-                    cfg=s.OfflineTtsConfig()
-                    folder=Path('models/kokoro-int8-en-v0_19')
-                    cfg.model.kokoro=s.OfflineTtsKokoroModelConfig(
-                        str(folder/'model.int8.onnx'),str(folder/'voices.bin'),
-                        str(folder/'tokens.txt'),lexicon='models/lexicon-en-us.txt')
-                    cfg.model.num_threads=1
-                    tts=s.OfflineTts(cfg)
+                cfg=s.OfflineTtsConfig()
+                folder=Path('models/kokoro-int8-en-v0_19')
+                cfg.model.kokoro=s.OfflineTtsKokoroModelConfig(
+                    str(folder/'model.int8.onnx'),str(folder/'voices.bin'),
+                    str(folder/'tokens.txt'),lexicon='models/lexicon-en-us.txt')
+                cfg.model.num_threads=1
+                tts=s.OfflineTts(cfg)
                 g=s.GenerationConfig()
                 g.sid=10
                 g.speed=1.0
-                a=tts.generate(str(text)[:650],g)
+                frames=[]
+                for phrase in _speech_chunks(str(text)[:650]):
+                    a=tts.generate(phrase,g)
+                    if not a.sample_rate or not len(a.samples):raise RuntimeError('Speech synthesis returned no samples')
+                    frames.append(np.asarray(a.samples,dtype='f4'))
+                if not frames:raise ValueError('请输入试听内容')
+                samples=np.concatenate(frames)
+                sample_rate=a.sample_rate
+                del a,frames
             finally:
-                # Keep the TTS and voice-conversion models from occupying memory at the same time.
-                tts=None
                 if 'g' in locals():del g
-                gc.collect()
-            return _timbre_convert(a.samples,a.sample_rate,voice_sample(profile,id))
+                _release_speech_models()
+            try:
+                return _timbre_convert(samples,sample_rate,voice_sample(profile,id))
+            finally:
+                _release_speech_models()
     import websocket
     token=official_key()
     if not token:raise ValueError("此音色仅支持 OpenAI 官方账户")

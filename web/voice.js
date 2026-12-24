@@ -76,14 +76,14 @@ class Talk {
       }
     }
   }
-  async play(text,c){
+  async play(text,c,strict=false){
     if(!text)return
     this.cancel()
     const id=this.playing
     const ctx=this.unlock()
     if(!['lower','system'].includes(c.voice)){
       try{
-        const data=await request('/speak',{id:c.id,text},true)
+        const data=await request('/speak',{id:c.id,text,...(['gpt1','gpt2'].includes(c.voice)?{voice:c.voice}:{})},true)
         const buffer=await ctx.decodeAudioData(data)
         if(id!==this.playing)return
         return await new Promise(resolve=>{
@@ -92,7 +92,7 @@ class Talk {
           node.buffer=buffer;node.playbackRate.value=c.speed
           node.connect(ctx.destination);node.onended=resolve;node.start()
         })
-      }catch{if(id!==this.playing)return;notice('所选音色暂不可用，改用系统美音')}
+      }catch(err){if(id!==this.playing)return;if(strict)throw err;notice('所选音色暂不可用，改用系统美音')}
     }
     if(!window.speechSynthesis)throw Error('当前浏览器没有朗读功能，请使用 Safari 或 Edge')
     return new Promise((resolve,reject)=>{
