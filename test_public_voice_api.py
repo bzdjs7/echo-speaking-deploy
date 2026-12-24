@@ -190,6 +190,22 @@ class PublicVoiceApiTests(unittest.TestCase):
             self.assertEqual(post.call_args.kwargs['json'],{'text':'Hello there!','voice':'gpt1'})
             self.assertFalse(post.call_args.kwargs['allow_redirects'])
 
+    def test_fc_endpoint_and_voice_isolation(self):
+        from unittest.mock import MagicMock
+        fixture=engine.wave_bytes(b'\0\0'*32,22050)
+        response=MagicMock()
+        response.__enter__.return_value.iter_lines.return_value=[base64.b64encode(fixture)]*2
+        with patch.dict(os.environ,ECHO_GPU_URL='https://echo-abc.ap-southeast-1.fcapp.run/',ECHO_GPU_TOKEN='x'*40), \
+                patch.object(requests,'post',return_value=response) as post:
+            self.assertEqual(engine.gpu_provider(),'阿里云')
+            self.assertEqual(list(engine.gpu_stream('Good morning! How are you?','gpt2')),[fixture]*2)
+            self.assertEqual(post.call_args.kwargs['headers'],{'X-Echo-Auth':'x'*40})
+            self.assertEqual(post.call_args.kwargs['json']['voice'],'gpt2')
+            os.environ['ECHO_GPU_URL']='https://bad.example.com/'
+            self.assertFalse(engine.gpu_enabled())
+            with self.assertRaises(ValueError):list(engine.gpu_stream('test','gpt1'))
+            post.assert_called_once()
+
     def test_save_both_voices(self):
         with patch.object(engine,'voice_sample',return_value=Path('fixture.npy')):
             for voice in ('gpt1','gpt2'):

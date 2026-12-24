@@ -136,7 +136,9 @@ def _timbre_convert(samples,rate,ref_path):
     src=_resample(samples,rate)
     def emb(spec):
         return vc_ref.run(None,{'spec':spec.T[None,:,:]})[0]
-    if ref_path.suffix=='.npy':
+    if isinstance(ref_path,np.ndarray):
+        tgt=ref_path
+    elif ref_path.suffix=='.npy':
         tgt=np.load(ref_path).astype('f4')
     else:
         ref_raw=np.frombuffer(ref_path.read_bytes(),np.int16).astype('f4')/32768
@@ -229,15 +231,24 @@ def cpu_stream(i,text,c):
                 yield _timbre_convert(samples,rate,ref)
         finally:_release_speech_models()
 
+def gpu_provider():
+    url=os.getenv('ECHO_GPU_URL','')
+    if len(os.getenv('ECHO_GPU_TOKEN',''))<32:return ''
+    if re.fullmatch(r'https://[a-z0-9-]+\.modal\.run/?',url):return 'Modal'
+    if re.fullmatch(r'https://[a-z0-9-]+\.[a-z0-9-]+\.fcapp\.run/?',url):return '阿里云'
+    return ''
+
 def gpu_enabled():
-    return bool(re.fullmatch(r'https://[a-z0-9-]+\.modal\.run/?',os.getenv('ECHO_GPU_URL',''))
-                and len(os.getenv('ECHO_GPU_TOKEN',''))>=32)
+    return bool(gpu_provider())
 
 def gpu_stream(text,voice):
     # Only send the spoken English and the selected preset. No conversation
     # history, cookies, user recordings or language model keys go to the worker.
+    if not gpu_enabled():raise ValueError('Invalid GPU configuration')
     url=os.environ['ECHO_GPU_URL']
     headers={'Authorization':'Bearer '+os.environ['ECHO_GPU_TOKEN']}
+    if gpu_provider()=='阿里云':
+        headers={'X-Echo-Auth':os.environ['ECHO_GPU_TOKEN']}
     parts=phrases(text)
     received=0
     with requests.post(url,headers=headers,json={'text':text,'voice':voice},timeout=(4,35),

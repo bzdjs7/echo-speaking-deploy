@@ -159,7 +159,7 @@ def state(i,desktop,owner='local'):
         chats=[dict(id=r[0],**json.loads(r[1]),sample=not PUBLIC and ai.voice_path(r[0]).exists()) for r in db.execute("select * from chats order by id")]
         voices=[v for v in ('gpt1','gpt2') if ((ai.DATA/'voices'/f'{v}.pcm').is_file() or (Path('data/tones')/f'{v}.npy').is_file())]
         if i not in [c['id'] for c in chats]:i=chats[0]['id']
-        return dict(public=PUBLIC,speechGPU=PUBLIC and ai.gpu_enabled(),chats=chats,current=i,messages=history(db,i),memory=notes(db,i),voices=voices,connected=bool(ai.key()),gateway=ai.gateway(),local=ai.MODEL.exists(),desktop=desktop,lan=bool(LAN),date=stamp())
+        return dict(public=PUBLIC,speechGPU=PUBLIC and ai.gpu_enabled(),gpuProvider=ai.gpu_provider() if PUBLIC else '',chats=chats,current=i,messages=history(db,i),memory=notes(db,i),voices=voices,connected=bool(ai.key()),gateway=ai.gateway(),local=ai.MODEL.exists(),desktop=desktop,lan=bool(LAN),date=stamp())
 def turn(i,data,pcm=None,owner='local',emit=None,preload=False):
     with connection(owner) as db:
         c=config(db,i)

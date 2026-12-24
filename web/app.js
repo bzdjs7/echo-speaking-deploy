@@ -183,7 +183,7 @@ function apply(s,keepMode=false){
   if(last.kind==='本地'&&chat.cloud&&state.connected&&s.warning)$('#provider').textContent='本地对练'
   if(state.public){
     $('#phone').textContent='安装到 iPhone'
-    const info='设备或 Echo 服务器转写录音，GPT 对话文字经第三方网关处理'+(state.speechGPU?'，参考音色的英文朗读由 Modal 处理':'')
+    const info='设备或 Echo 服务器转写录音，GPT 对话文字经第三方网关处理'+(state.speechGPU?'，参考音色的英文朗读由 '+state.gpuProvider+' 处理':'')
     $('#provider').title=info
     if(!localStorage.echoNotice){notice(info);localStorage.echoNotice='1'}
   }
@@ -366,7 +366,7 @@ function person(fresh=false){
     if(fresh)box.lastElementChild.remove()
   }
   if(state.public&&(state.voices||[]).length){
-    const voiceInfo=state.speechGPU?'由 Modal GPU 按句合成，首次启动需要等待。只有待朗读的英文和音色编号随请求发送，音色特征保存在服务端。':'当前使用免费 CPU 分句合成，首次试听可能需要约 1–2 分钟。'
+    const voiceInfo=state.speechGPU?'由 '+E(state.gpuProvider)+' GPU 按句合成，首次启动需要等待。只有待朗读的英文和音色编号随请求发送，音色特征保存在服务端。':'当前使用免费 CPU 分句合成，首次试听可能需要约 1–2 分钟。'
     $('#voice').closest('label').insertAdjacentHTML('afterend','<div class="row"><button type="button" class="secondary" id="previewVoice">试听所选音色</button><span id="previewStatus" role="status" aria-live="polite"></span></div><p>gpt1、gpt2 是两段已授权的参考音色。'+voiceInfo+'音色为 AI 合成，无法逐一复现原录音中的呼吸和情绪。</p>')
     $('#previewVoice').onclick=async()=>{
       const button=$('#previewVoice'), status=$('#previewStatus'), voice=$('#voice').value
