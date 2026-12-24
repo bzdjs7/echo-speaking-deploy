@@ -163,7 +163,7 @@ function apply(s,keepMode=false){
   $('#sprite').setAttribute('aria-label',chat.name+' · 编辑人物和音色')
   $('#who strong').textContent=chat.name
   $('#who span').textContent=chat.role
-  $('#provider').textContent=last.kind==='示例'?'示例对练':chat.cloud&&state.connected?'GPT 对练':state.local?'本地对练':'示例对练'
+  $('#provider').textContent=last.kind==='示例'?'示例对练':chat.cloud&&state.connected?(state.chatProvider==='deepseek'?'DeepSeek 对练':'GPT 对练'):state.local?'本地对练':'示例对练'
   $('#slow').textContent=Number.isInteger(chat.speed)?chat.speed+'.0×':chat.speed+'×'
   $('#pattern').classList.toggle('on',chat.patterns.length>0)
   $('#pattern span').textContent=chat.patterns.length?'句型 '+chat.done.length+'/'+chat.patterns.length:'句型练习'
@@ -184,7 +184,7 @@ function apply(s,keepMode=false){
   if(last.kind==='本地'&&chat.cloud&&state.connected&&s.warning)$('#provider').textContent='本地对练'
   if(state.public){
     $('#phone').textContent='安装到 iPhone'
-    const info='设备或 Echo 服务器转写录音，GPT 对话文字经第三方网关处理'+(state.speechGPU?'，参考音色的英文朗读由 '+state.gpuProvider+' 处理':'')
+    const info='设备或 Echo 服务器转写录音，'+(state.chatProvider==='deepseek'?'DeepSeek API':'GPT 对话服务')+' 处理对话文字'+(state.speechGPU?'，参考音色的英文朗读由 '+state.gpuProvider+' 处理':'')
     $('#provider').title=info
     if(!localStorage.echoNotice){notice(info);localStorage.echoNotice='1'}
   }

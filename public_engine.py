@@ -30,8 +30,22 @@ def gateway():
 def gateway_key():
     return vault.read(DATA/'gateway') or os.getenv('OPENAI_API_KEY','')
 
+def chat_provider():
+    selected=os.getenv('ECHO_CHAT_PROVIDER','').strip().lower()
+    if selected in ('deepseek','openai','gateway'):
+        return selected
+    if os.getenv('DEEPSEEK_API_KEY','').strip():
+        return 'deepseek'
+    return 'gateway' if gateway() else 'openai'
+
+def chat_key():
+    provider=chat_provider()
+    if provider=='deepseek':return os.getenv('DEEPSEEK_API_KEY','').strip()
+    if provider=='gateway':return gateway_key() if gateway() else ''
+    return official_key()
+
 def key():
-    return official_key() or (gateway_key() if gateway() else '')
+    return chat_key()
 
 def wave_bytes(raw,rate=16000):
     f=io.BytesIO()
@@ -399,20 +413,34 @@ def read_reply(response,emit,started=None):
     return text
 
 def call(messages,audio=False,emit=None):
-    via=gateway()
-    if via and audio:raise ValueError('网关仅支持文字')
-    base='https://api.aixhub.vip' if via else 'https://api.openai.com'
-    token=gateway_key() if via else official_key()
+    provider=chat_provider()
+    if provider=='deepseek':
+        if audio:raise ValueError('DeepSeek 对话暂不接收音频')
+        base='https://api.deepseek.com'
+        token=os.getenv('DEEPSEEK_API_KEY','').strip()
+        model=os.getenv('ECHO_CHAT_MODEL','deepseek-chat').strip() or 'deepseek-chat'
+    elif provider=='gateway':
+        if audio:raise ValueError('网关仅支持文字')
+        base='https://api.aixhub.vip'
+        token=gateway_key() if gateway() else ''
+        model='gpt-5.4-mini'
+    else:
+        base='https://api.openai.com'
+        token=official_key()
+        model='gpt-audio-mini' if audio else 'gpt-4.1-mini'
     if not token:raise ValueError('尚未配置对话服务')
-    model='gpt-5.4-mini' if via else 'gpt-audio-mini' if audio else 'gpt-4.1-mini'
-    body={'model':model,'messages':messages,'max_completion_tokens':450,'store':False}
+    body={'model':model,'messages':messages}
+    if provider!='deepseek':body['store']=False
+    body['max_tokens' if provider=='deepseek' else 'max_completion_tokens']=450
     if audio:body['modalities']=['text']
     else:body['response_format']={'type':'json_object'}
-    streaming=bool(emit and via)
+    streaming=bool(emit and provider in ('gateway','deepseek'))
     if streaming:
-        body.update(stream=True,reasoning_effort='none',max_completion_tokens=320)
+        body.update(stream=True)
+        body['max_tokens' if provider=='deepseek' else 'max_completion_tokens']=320
+        if provider=='gateway':body['reasoning_effort']='none'
     started=time.monotonic()
-    with requests.post(base+'/v1/chat/completions',headers={'Authorization':'Bearer '+token},json=body,timeout=(4,7) if streaming else (7,32),allow_redirects=False,stream=streaming) as r:
+    with requests.post(base+'/v1/chat/completions',headers={'Authorization':'Bearer '+token},json=body,timeout=(4,15) if streaming and provider=='deepseek' else (4,7) if streaming else (7,32),allow_redirects=False,stream=streaming) as r:
         r.raise_for_status()
         out=read_reply(r,emit,started) if streaming else r.json()['choices'][0]['message']['content']
     return json.loads(out[out.index('{'):out.rindex('}')+1])
@@ -536,7 +564,7 @@ def guide(prev,target):
 
 def respond(c,hist,notes,user,pcm,action,emit=None):
     weak=[]
-    if pcm and c['cloud'] and gateway():
+    if pcm and c['cloud'] and (gateway() or chat_provider()=='deepseek'):
         user,weak=transcribe(pcm)
         if not user:return '',{},'本地',''
         if emit:emit({'heard':user})
