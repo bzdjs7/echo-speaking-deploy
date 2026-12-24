@@ -44,6 +44,7 @@ class Talk {
   }
   pause(){
     clearTimeout(this.timer)
+    this.decoder?.close();this.decoder=null
     if(this.processor)this.processor.onaudioprocess=null
     this.stream?.getAudioTracks().forEach(t=>t.enabled=false)
   }
@@ -53,6 +54,7 @@ class Talk {
     const rate=this.ctx.sampleRate
     this.stream.getAudioTracks().forEach(t=>t.enabled=true)
     let chunks=[],start=0,heard=0,voices=0,level=.005
+    const token=this.token
     if(seconds)this.timer=setTimeout(()=>{if(!start){this.pause();onSilence()}},seconds*1000)
     this.processor.onaudioprocess=e=>{
       const x=e.inputBuffer.getChannelData(0)
@@ -61,20 +63,37 @@ class Talk {
       const rms=Math.sqrt(sum/x.length)
       const now=performance.now()
       chunks.push(x.slice())
+      if(start)this.decoder?.push(x)
       if(rms>Math.max(.014,level*2.65)){
         voices++
         heard=now
-        if(!start&&voices>=3){start=now;clearTimeout(this.timer);$('#status').textContent='正在听你说 · 说完自动发送'}
+        if(!start&&voices>=3){
+          start=now;clearTimeout(this.timer);$('#status').textContent='正在听你说 · 说完自动发送'
+          if(state.public){
+            this.decoder=dictation.start(rate)
+            if(this.decoder)for(const chunk of chunks)this.decoder.push(chunk)
+          }
+        }
       }else if(!start){
         level=.93*level+.07*Math.min(rms,.027);voices=Math.max(0,voices-1)
       }
       if(!start&&chunks.length>Math.ceil(rate*.52/x.length))chunks.shift()
       if(start&&(now-heard>900||now-start>48000)){
-        this.pause()
-        const arr=new Float32Array(chunks.length*x.length)
-        chunks.forEach((c,i)=>arr.set(c,i*x.length))
-        const tail=Math.max(0,Math.floor((now-heard-240)*rate/1000))
-        onVoice(pcm16(arr.subarray(0,arr.length-tail),rate))
+        const decoder=this.decoder
+        this.decoder=null;this.pause()
+        const send=text=>{
+          if(token!==this.token||!this.active)return
+          if(text)return onVoice({text})
+          const arr=new Float32Array(chunks.length*x.length)
+          chunks.forEach((c,i)=>arr.set(c,i*x.length))
+          const tail=Math.max(0,Math.floor((now-heard-240)*rate/1000))
+          onVoice(pcm16(arr.subarray(0,arr.length-tail),rate))
+        }
+        if(decoder){
+          this.decoder=decoder
+          $('#status').textContent='正在确认你说的话…'
+          decoder.end(send)
+        }else send('')
       }
     }
   }

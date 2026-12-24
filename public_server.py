@@ -236,7 +236,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length',str(len(obj)))
         self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff')
-        self.send_header('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'self'; object-src 'none'; base-uri 'none'")
+        self.send_header('Content-Security-Policy',"default-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'self'; object-src 'none'; base-uri 'none'")
         if cookie:self.send_header('Set-Cookie','echo='+cookie+'; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=31536000')
         if getattr(self,'owner_cookie',None):self.send_header('Set-Cookie','echo_user='+self.owner_cookie+'; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=31536000')
         self.end_headers()
@@ -255,6 +255,21 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/Echo.cer' and pair.get('expiry',0)>time.time():return self.send((ai.DATA/'Echo.cer').read_bytes(),'application/x-x509-ca-cert')
             return self.send({},code=404)
         name='index.html' if path=='/' else path[1:]
+        if PUBLIC and name in ('vosk-0.0.8.js','vosk-worker-0.0.8.js','english-015.tar.gz'):
+            import shutil
+            p=Path('models')/name
+            if not p.is_file():return self.send({},code=404)
+            with p.open('rb') as model:
+                self.send_response(200)
+                self.send_header('Content-Type','application/javascript' if name.endswith('.js') else 'application/gzip')
+                if name=='vosk-worker-0.0.8.js':
+                    self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'unsafe-eval'; connect-src 'self' data:")
+                self.send_header('Content-Length',str(p.stat().st_size))
+                self.send_header('Cache-Control','public, max-age=2592000, immutable')
+                self.send_header('X-Content-Type-Options','nosniff')
+                self.end_headers()
+                shutil.copyfileobj(model,self.wfile,length=65536)
+            return
         p=Path('web')/name
         if not re.fullmatch(r'[\w-]+\.(?:html|css|js|png|webmanifest)',name) or not p.is_file():return self.send({},code=404)
         self.send(p.read_bytes(),{'.js':'application/javascript','.webmanifest':'application/manifest+json','.css':'text/css','.html':'text/html; charset=utf-8'}.get(p.suffix,'image/png'))

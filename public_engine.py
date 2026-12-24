@@ -196,15 +196,15 @@ def render_voice(id,text,profile):
         return wave_bytes(bytes(buf),24000)
     finally:ws.close()
 
-def read_reply(response,emit):
+def read_reply(response,emit,started=None):
     if 'text/event-stream' not in response.headers.get('Content-Type',''):
         return response.json()['choices'][0]['message']['content']
     text=''
     spoken=''
-    started=time.monotonic()
+    if started is None:started=time.monotonic()
     try:
         for line in response.iter_lines(chunk_size=32):
-            if time.monotonic()-started>32 or len(text)>16000:break
+            if time.monotonic()-started>9 or len(text)>16000:break
             if not line.startswith(b'data:'):continue
             chunk=line[5:].strip()
             if chunk==b'[DONE]':break
@@ -245,9 +245,10 @@ def call(messages,audio=False,emit=None):
     streaming=bool(emit and via)
     if streaming:
         body.update(stream=True,reasoning_effort='none',max_completion_tokens=320)
-    with requests.post(base+'/v1/chat/completions',headers={'Authorization':'Bearer '+token},json=body,timeout=(7,32),allow_redirects=False,stream=streaming) as r:
+    started=time.monotonic()
+    with requests.post(base+'/v1/chat/completions',headers={'Authorization':'Bearer '+token},json=body,timeout=(4,7) if streaming else (7,32),allow_redirects=False,stream=streaming) as r:
         r.raise_for_status()
-        out=read_reply(r,emit) if streaming else r.json()['choices'][0]['message']['content']
+        out=read_reply(r,emit,started) if streaming else r.json()['choices'][0]['message']['content']
     return json.loads(out[out.index('{'):out.rindex('}')+1])
 
 def cloud(c,hist,notes,user,pcm,target,action,emit=None):

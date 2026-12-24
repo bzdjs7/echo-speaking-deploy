@@ -181,7 +181,7 @@ function apply(s,keepMode=false){
   if(last.kind==='本地'&&chat.cloud&&state.connected&&s.warning)$('#provider').textContent='本地对练'
   if(state.public){
     $('#phone').textContent='安装到 iPhone'
-    const info='录音由 Echo 转写，GPT 对话文字经第三方网关处理'
+    const info='设备或 Echo 服务器转写录音，GPT 对话文字经第三方网关处理'
     $('#provider').title=info
     if(!localStorage.echoNotice){notice(info);localStorage.echoNotice='1'}
   }
@@ -288,7 +288,7 @@ $('#mic').onclick=async()=>{
   if(talk.active||mode==='speaking'||mode==='loading'){stopTalk('已暂停 · 点击继续');return}
   if(mode==='thinking')return
   setMode('thinking','正在连接麦克风…')
-  try{if(await talk.begin())await say()}
+  try{if(await talk.begin()){if(state.public)dictation.prepare();await say()}}
   catch(e){stopTalk();notice(e.name==='NotAllowedError'?'请允许麦克风权限，也可以点左侧键盘输入':e.name==='NotFoundError'?'未检测到麦克风，请连接设备或使用键盘':e.message)}
 }
 $('#listen').onclick=()=>{
@@ -430,7 +430,10 @@ function settings(){
   modal('对练设置','<label>对话模型<select id="cloud"><option value="0">本地 · Qwen 2.5 + Vosk</option><option value="1">GPT · 文字理解 + 本地听音</option></select></label><p>本地模式不上传对话，仅做自然复述和听不清提醒。GPT 模式会把近期对话、相关记忆和本轮识别文字发至网关，按服务用量计费。原始语音只在电脑本地识别。AI 语音仅用于练习。</p><label class="check"><input type="checkbox" id="coach" '+(chat.coach?'checked':'')+'>自然纠音 · 先回应内容，再示范读法</label><label class="check"><input type="checkbox" id="translation" '+(chat.translation?'checked':'')+'>自动显示中文翻译</label><label>沉默多久后主动接话<select id="wait">'+[8,14,20,30,45,0].map(x=>'<option value="'+x+'">'+(x?x+' 秒':'不主动接话')+'</option>').join('')+'</select></label><label>朗读速度<select id="speed">'+[.75,.9,1,1.1,1.2].map(s=>'<option value="'+s+'">'+s+'×</option>').join('')+'</select></label><button class="primary" id="save">保存当前对话设置</button><div class="row"><button id="customize" class="link">人物和音色</button><button class="link" id="reference">上传参考录音</button></div><hr><h3>GPT 服务 · '+(state.connected?'已连接':'未配置')+'</h3>'+(state.desktop?'<p>当前使用已授权的 GPT 网关。密钥由 Windows 当前账户加密保存在这台电脑上，聊天内容会发送到该服务并按其规则计费。</p><input id="key" type="password" autocomplete="off" placeholder="sk-…"><div class="row"><button class="secondary" id="connect">保存密钥</button><button class="red" id="disconnect">删除本地密钥</button></div>':'<p>请在电脑上配置 GPT 服务。</p>'))
   if(state.public){
     $('#cloud').innerHTML='<option value="1">GPT · 美式对练</option><option value="0">示例练习 · 固定问题</option>'
-    $('#cloud').parentElement.nextElementSibling.textContent='录音在 Echo 服务器转写。GPT 模式会将识别文字、近期对话、人物和记忆发送到 api.aixhub.vip。听不清时搭档会请你再说一次，不按识别结果给发音打分。'
+    const desc=$('#cloud').parentElement.nextElementSibling
+    desc.textContent='优先在设备上识别英语。识别包尚未就绪、识别失败或关闭此项时，录音会发送至 Echo 服务器转写。GPT 模式会将转写文字、近期对话、人物和记忆发送到 api.aixhub.vip。'
+    desc.insertAdjacentHTML('afterend','<label class="check"><input id="localASR" type="checkbox"> 边说边识别 · 首次约 45 MB</label>')
+    $('#localASR').checked=dictation.enabled()
     $('#reference').textContent='导出对话和记忆'
     $('#coach').parentElement.lastChild.textContent=' 听不清时自然追问，示范美式读法'
     $('#reference').parentElement.insertAdjacentHTML('afterend','<button class="link" id="importBackup">在新设备上导入备份</button><input hidden id="backupFile" type="file" accept=".json,application/json">')
@@ -448,6 +451,7 @@ function settings(){
   for(const k of ['wait','speed','cloud'])$('#'+k).value=Number(chat[k])
   $('#save').onclick=async()=>{
     if(+$('#cloud').value&&!state.connected)return notice('请先配置 OpenAI 官方密钥')
+    if(state.public)dictation.configure($('#localASR').checked)
     await save({cloud:!!+$('#cloud').value,translation:$('#translation').checked,coach:$('#coach').checked,wait:+$('#wait').value,speed:+$('#speed').value})
     closeModal();hideSidebar()
   }

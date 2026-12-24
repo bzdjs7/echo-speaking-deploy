@@ -3,6 +3,13 @@ pip install --no-cache-dir -r requirements.txt
 mkdir -p models
 curl -fsSL --retry 3 --max-time 180 https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip -o /tmp/vosk.zip
 python -m zipfile -e /tmp/vosk.zip models
+# Serve the same English recognizer to the browser. A failed optional download
+# must not prevent the existing server recognition path from starting.
+if curl -fsSL --retry 2 --max-time 40 https://registry.npmjs.org/vosk-browser/-/vosk-browser-0.0.8.tgz -o /tmp/vosk-browser.tgz &&
+   echo 'fd16fc7e64c935d7a79cf07c8f67d84232b6485376a59144af8a234979a9a4b4  /tmp/vosk-browser.tgz' | sha256sum -c -; then
+  python prepare_recognition.py /tmp/vosk-browser.tgz
+  tar --format=ustar -czf models/english-015.tar.gz -C models vosk-model-small-en-us-0.15
+fi
 base='https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models'
 curl -fsSL --retry 3 --max-time 240 "$base/kokoro-int8-en-v0_19.tar.bz2" -o /tmp/kokoro.tar.bz2
 tar -xjf /tmp/kokoro.tar.bz2 -C models
