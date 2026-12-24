@@ -391,6 +391,10 @@ def respond(c,hist,notes,user,pcm,action,emit=None):
             return user,m,'GPT',''
         except Exception as exc:
             print('GPT unavailable',type(exc).__name__,getattr(getattr(exc,'response',None),'status_code',None),flush=True)
+            if emit:
+                if getattr(getattr(exc,'response',None),'status_code',None)==429:
+                    raise ValueError('GPT 网关限流，请稍后重试') from exc
+                raise ValueError('GPT 暂时没有回复，请重试') from exc
             warning='GPT 服务暂时不可用，已切换到示例练习' if os.getenv('ECHO_PUBLIC')=='1' else 'GPT 服务暂时不可用，已改用本地对练'
     if c['cloud'] and not key():warning='未连接 GPT，正在使用备用练习'
     weak=[]

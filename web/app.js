@@ -153,6 +153,7 @@ function list(){
   })
 }
 function apply(s,keepMode=false){
+  $('#retryTurn').hidden=true
   state=s;chat=s.chats.find(c=>c.id===s.current);last=s.messages.at(-1)
   localStorage.echoChat=chat.id
   renderVoiceMode()
@@ -245,11 +246,14 @@ async function submit(payload,n=0){
   const id=chat.id
   if(pending.has(id))return
   const g=++generation, v=view
+  let heard=payload.text
+  const wasTalking=talk.active
+  $('#retryTurn').hidden=true
   talk.cancel();talk.pause()
   pending.add(id);list();setMode('thinking');$('#hintBox').hidden=true
   try{
     const binary=payload instanceof Int16Array
-    let early,heard=payload.text
+    let early
     if(binary)setMode('thinking','正在听清你说的话…')
     function progress(event){
       if(g!==generation||v!==view||chat.id!==id||dialog.open)return
@@ -277,7 +281,20 @@ async function submit(payload,n=0){
   }catch(e){
     pending.delete(id)
     if(chat.id!==id)return
-    if(payload.text)$('#utterance').value=payload.text
+    if(heard&&!wasTalking&&!$('#utterance').value)$('#utterance').value=heard
+    if(heard&&e.message.startsWith('GPT')&&v===view&&g===generation){
+      talk.pause()
+      setMode('idle',e.message)
+      const retry=$('#retryTurn')
+      retry.hidden=false
+      retry.onclick=()=>{
+        retry.hidden=true
+        if(chat.id!==id||v!==view)return
+        if(!wasTalking&&$('#utterance').value===heard)$('#utterance').value=''
+        submit({text:heard},n)
+      }
+      return
+    }
     if(e.message.includes('没听清')&&talk.active&&n===0){
       $('#hintBox').hidden=false;$('#hintBox').textContent='没听清，可以再说一次吗？'
       await say('Sorry, I missed that. Could you say it again?',1)

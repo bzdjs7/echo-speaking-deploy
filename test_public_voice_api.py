@@ -62,6 +62,17 @@ class PublicVoiceApiTests(unittest.TestCase):
                 self.assertEqual(rows[-2]['en'],rows[-1]['result']['messages'][-1]['text'])
                 self.assertEqual(rows[-1]['result']['messages'][-1]['kind'],'GPT')
 
+    def test_busy_gateway_does_not_add_demo_to_history(self):
+        err=requests.HTTPError()
+        err.response=requests.Response()
+        err.response.status_code=429
+        with patch.object(engine,'key',return_value='fixture'),patch.object(engine,'cloud',side_effect=err):
+            r=self.session.post(self.url+'/turn',json={'id':1,'text':'I took a walk'},
+                                headers={'Accept':'application/x-ndjson'},timeout=4)
+            self.assertIn('限流',json.loads(r.content.splitlines()[-1])['error'])
+        state=self.session.post(self.url+'/state',json={'id':1},timeout=4).json()
+        self.assertEqual(len(state['messages']),1)
+
     def test_reply_before_metadata(self):
         events=[]
         def lines(chunk_size):
