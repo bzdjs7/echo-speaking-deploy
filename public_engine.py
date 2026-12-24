@@ -446,7 +446,8 @@ def call(messages,audio=False,emit=None):
     body['max_tokens' if provider=='deepseek' else 'max_completion_tokens']=450
     if audio:body['modalities']=['text']
     else:body['response_format']={'type':'json_object'}
-    # DeepSeek's compatible stream may close before a complete JSON object arrives. Keep its full-response path reliable; the gateway continues streaming.\n    streaming=bool(emit and provider=='gateway')
+    # DeepSeek's compatible stream may close before a complete JSON object arrives. Keep its full-response path reliable; the gateway continues streaming.
+    streaming=bool(emit and provider=='gateway')
     if streaming:
         body.update(stream=True)
         body['max_tokens' if provider=='deepseek' else 'max_completion_tokens']=320
