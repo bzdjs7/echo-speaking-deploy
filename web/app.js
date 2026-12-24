@@ -63,7 +63,7 @@ async function readEvents(response,onEvent){
 async function transport(path,data={},audio=false,onEvent){
   let binary=data instanceof Int16Array
   const live=onEvent&&state?.public&&window.ReadableStream&&window.TextDecoder
-  const playback=live&&customVoice()&&!fastVoice()?{'X-Echo-Playback':'reference'}:{}
+  const playback=live&&customVoice()&&!fastVoice()?{'X-Echo-Playback':typeof deviceVoice!=='undefined'&&deviceVoice.ready()?'device':'reference'}:{}
   const r=await fetch(path,{method:'POST',headers:{'X-Echo':'1',...playback,Accept:live?'application/x-ndjson':'*/*','Content-Type':binary?'application/octet-stream':'application/json','X-Chat':chat?.id||0,'X-Last':last?.id||0},
     body:binary?data:JSON.stringify({id:chat?.id,...data})})
   if(live&&r.ok&&r.headers?.get('content-type')?.includes('application/x-ndjson'))return readEvents(r,onEvent)
@@ -94,7 +94,7 @@ function pairScreen(){
   $('#pair').onsubmit=async e=>{e.preventDefault();await request('/pair',{code:$('#pair input').value});closeModal();refresh(current())}
 }
 function customVoice(){return state?.public&&['gpt1','gpt2'].includes(chat.voice)}
-function fastVoice(){return customVoice()&&!!window.speechSynthesis&&localStorage['echoPlayback.'+chat.id]!=='custom'}
+function fastVoice(){return customVoice()&&!!window.speechSynthesis&&localStorage['echoPlayback.'+chat.id]==='fast'}
 function playbackProfile(){return fastVoice()?{...chat,voice:'system'}:chat}
 function renderVoiceMode(){
   const b=$('#voiceMode')
@@ -103,7 +103,8 @@ function renderVoiceMode(){
   const fast=fastVoice()
   b.dataset.fast=String(fast)
   b.textContent=fast?'快速 · 系统美音':'音色 · '+chat.voice
-  b.title=fast?'切换到 '+chat.voice+(state.speechGPU?'，支持 GPU 分句播放':'，首次合成可能较慢'):'切换到快速系统美音'
+  b.title=fast?'切换到 '+chat.voice:'切换到快速系统美音'
+  if(!fast&&typeof deviceVoice!=='undefined')deviceVoice.prepare()
   b.setAttribute('aria-label',b.textContent+'，'+b.title)
 }
 $('#voiceMode').onclick=()=>{
@@ -225,18 +226,20 @@ async function playLine(text,g){
   talk.pause()
   const c=playbackProfile()
   const custom=['gpt1','gpt2'].includes(c.voice)
-  setMode('loading',custom?'正在准备 '+c.voice+' · 可切换快速美音':'正在启动朗读…')
+  const accelerated=custom&&typeof deviceVoice!=='undefined'&&deviceVoice.ready()
+  const preparing=accelerated?'设备加速 · '+c.voice:'正在合成 '+c.voice
+  setMode('loading',custom?preparing:'正在启动朗读…')
   const startedAt=Date.now()
   const ticker=custom&&typeof setInterval!=='undefined'?setInterval(()=>{
     if(g!==generation||mode!=='loading'){clearInterval(ticker);return}
     const seconds=Math.floor((Date.now()-startedAt)/1000)
-    $('#status').textContent=c.voice+' 合成中 · '+seconds+' 秒 · 可切换快速美音'
+    $('#status').textContent=preparing+' · '+seconds+' 秒'
   },1000):null
   try{
     await talk.play(text,c,custom,(device,index)=>{
       if(g!==generation)return
       if(device==='waiting')return setMode('loading',c.voice+' · 正在准备下一句…')
-      const label={gpu:'GPU 加速',cache:'重听',cpu:'分句播放'}[device]
+      const label={gpu:'GPU 加速',cache:'重听',cpu:'分句播放',device:'设备加速'}[device]
       setMode('speaking',label?chat.name+' 正在说话 · '+label+(index>1?' · 第 '+index+' 段':''):'')
     })
     return true
@@ -324,7 +327,7 @@ $('#listen').onclick=()=>{
   if(!chat||mode==='thinking')return
   if(mode==='loading'){
     talk.unlock()
-    return notice(fastVoice()||!customVoice()?'正在启动朗读，请稍候':'正在合成，可点右侧音色按钮切换快速美音')
+    return notice(fastVoice()||!customVoice()?'正在启动朗读，请稍候':'正在合成 '+chat.voice+'，无需重复点击')
   }
   if(mode==='speaking')return stopTalk()
   say()
@@ -464,6 +467,10 @@ function settings(){
     desc.textContent='优先在设备上识别英语。识别包尚未就绪、识别失败或关闭此项时，录音会发送至 Echo 服务器转写。GPT 模式会将转写文字、近期对话、人物和记忆发送到 api.aixhub.vip。'
     desc.insertAdjacentHTML('afterend','<label class="check"><input id="localASR" type="checkbox"> 边说边识别 · 首次约 45 MB</label>')
     $('#localASR').checked=dictation.enabled()
+    if(typeof deviceVoice!=='undefined'){
+      desc.insertAdjacentHTML('afterend','<div class="voiceBoost"><strong>gpt1 / gpt2 · 设备加速</strong><p>首次建议用 Wi-Fi 下载。设备生成美式发音，服务器处理音色，设备播放。音色特征留在服务器。若设备不支持，仍用所选音色在服务器合成。</p><button type="button" id="deviceBoost" class="secondary"></button></div>')
+      deviceVoice.settings($('#deviceBoost'))
+    }
     $('#reference').textContent='导出对话和记忆'
     $('#coach').parentElement.lastChild.textContent=' 听不清时自然追问，示范美式读法'
     $('#reference').parentElement.insertAdjacentHTML('afterend','<button class="link" id="importBackup">在新设备上导入备份</button><input hidden id="backupFile" type="file" accept=".json,application/json">')

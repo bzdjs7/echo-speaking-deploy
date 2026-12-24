@@ -21,7 +21,7 @@ const context=vm.createContext({
     }},
   speechSynthesis:synth,SpeechSynthesisUtterance:class{},TextDecoder,atob,
   document:{body:element('body'),addEventListener(){},querySelector:element,querySelectorAll:()=>[]},
-  localStorage:{echoNotice:'1'},navigator:{},deviceHistory:{save:s=>s},petArt:()=>'',clearTimeout,
+  localStorage:{echoNotice:'1','echoPlayback.1':'fast'},navigator:{},deviceHistory:{save:s=>s},petArt:()=>'',clearTimeout,
   setTimeout:(...args)=>setTimeout(...args).unref(),
   fetch:async(path,options)=>{
     if(path==='/speak'){

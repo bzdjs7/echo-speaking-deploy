@@ -30,6 +30,15 @@ _clip_lock=threading.Lock()
 _clip_budget=4*1024*1024
 
 _gpu_calls=deque()
+_device_calls=deque()
+
+def allow_device(owner):
+    with _clip_lock:
+        now=time.monotonic()
+        while _device_calls and now-_device_calls[0][0]>=60:_device_calls.popleft()
+        if len(_device_calls)>=100 or sum(who==owner for _,who in _device_calls)>=36:return False
+        _device_calls.append((now,owner))
+        return True
 
 def reserve_gpu(owner):
     if not ai.gpu_enabled():return False
@@ -170,7 +179,7 @@ def turn(i,data,pcm=None,owner='local',emit=None,preload=False):
     user=str(data.get('text','')).strip()[:1000]
     if action not in ('talk','start','help'):raise ValueError('未知对话操作')
     if not user and not pcm and action not in ('help','start'):raise ValueError('请先说一句英语')
-    partner={**c,'_preload_voice':True} if preload and c['voice'] in ('gpt1','gpt2') else c
+    partner={**c,'_preload_voice':preload} if preload and c['voice'] in ('gpt1','gpt2') else c
     user,m,kind,warning=ai.respond(partner,hist,facts,user,pcm,action,emit)
     if pcm and not user:raise ValueError('没听清，再说一次吧')
     if user:
@@ -306,7 +315,8 @@ class Handler(BaseHTTPRequestHandler):
         emit=self.start_events()
         try:
             emit({'stage':'recognizing' if pcm else 'replying'})
-            warning=turn(i,data,pcm,self.owner,emit,self.headers.get('X-Echo-Playback')=='reference')
+            playback=self.headers.get('X-Echo-Playback')
+            warning=turn(i,data,pcm,self.owner,emit,'device' if playback=='device' else playback=='reference')
             emit({'result':state(i,False,self.owner)|dict(warning=warning)})
         except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):return
         except ValueError as exc:emit({'error':str(exc)[:120]})
@@ -322,7 +332,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length',str(len(obj)))
         self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff')
-        self.send_header('Content-Security-Policy',"default-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'self'; object-src 'none'; base-uri 'none'")
+        if self.path=='/pronunciation.js':
+            self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'")
+        else:self.send_header('Content-Security-Policy',"default-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'self'; object-src 'none'; base-uri 'none'")
         if cookie:self.send_header('Set-Cookie','echo='+cookie+'; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=31536000')
         if getattr(self,'owner_cookie',None):self.send_header('Set-Cookie','echo_user='+self.owner_cookie+'; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=31536000')
         self.end_headers()
@@ -341,13 +353,17 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/Echo.cer' and pair.get('expiry',0)>time.time():return self.send((ai.DATA/'Echo.cer').read_bytes(),'application/x-x509-ca-cert')
             return self.send({},code=404)
         name='index.html' if path=='/' else path[1:]
-        if PUBLIC and name in ('vosk-0.0.8.js','vosk-worker-0.0.8.js','english-015.tar.gz'):
+        browser_models=('us-v1.json','af-v1.bin','decoder-v1.onnx','kokoro-v1.onnx',
+                        'ort.wasm.min.mjs','ort-wasm-simd-threaded.mjs','ort-wasm-simd-threaded.wasm')
+        if PUBLIC and name in browser_models+('vosk-0.0.8.js','vosk-worker-0.0.8.js','english-015.tar.gz'):
             import shutil
-            p=Path('models')/name
+            p=Path('models')/('kokoro-int8-en-v0_19/model.int8.onnx' if name=='kokoro-v1.onnx' else name)
             if not p.is_file():return self.send({},code=404)
             with p.open('rb') as model:
                 self.send_response(200)
-                self.send_header('Content-Type','application/javascript' if name.endswith('.js') else 'application/gzip')
+                typ={'.js':'application/javascript','.mjs':'application/javascript','.wasm':'application/wasm',
+                     '.json':'application/json','.gz':'application/gzip'}.get(p.suffix,'application/octet-stream')
+                self.send_header('Content-Type',typ)
                 if name=='vosk-worker-0.0.8.js':
                     self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'unsafe-eval'; connect-src 'self' data:")
                 self.send_header('Content-Length',str(p.stat().st_size))
@@ -374,7 +390,7 @@ class Handler(BaseHTTPRequestHandler):
         owner=self.owner='local'
         fresh=False
         if PUBLIC:
-            if route not in ('/state','/restore','/new','/save','/turn','/voice','/speak','/translate','/history','/remember','/forget','/delete'):
+            if route not in ('/state','/restore','/new','/save','/turn','/voice','/speak','/tone','/translate','/history','/remember','/forget','/delete'):
                 return self.send({'error':'此操作仅限本机'},code=403)
             m=re.search(r'(?:^|;\s*)echo_user=([A-Za-z0-9_-]{32})(?:;|$)',self.headers.get('Cookie',''))
             if not m or not (USERS/m[1]/'echo.sqlite3').is_file():
@@ -386,6 +402,10 @@ class Handler(BaseHTTPRequestHandler):
 
         n=int(self.headers.get('Content-Length','0'))
         if not 0<=n<=(12000000 if route=='/restore' else 2400000):raise ValueError('音频太长')
+        if route=='/tone' and PUBLIC:
+            if not 2048<=n<=480000 or n%2:raise ValueError('发音片段长度有误')
+            if not allow_device(owner):return self.send({'error':'请稍后再试'},code=429)
+            return self.send(ai.device_flow(self.rfile.read(n),self.headers.get('X-Echo-Voice')),'application/octet-stream')
         raw=self.rfile.read(n)
         binary=route in ('/voice','/sample')
         data={'id':self.headers.get('X-Chat','0'),'last':int(self.headers.get('X-Last','0'))} if binary else json.loads(raw or b'{}')

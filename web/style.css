@@ -80,6 +80,9 @@ h1{font-size:clamp(25px,2.45vw,39px);font-weight:550;line-height:1.32;letter-spa
 .utilities .icon:hover,.utilities .on{color:#b7acff;background:#9e94ff15}
 #voiceMode{font-size:12px;min-height:34px;padding:0 11px;background:#8886ff16;border:1px solid #aca7ff45;color:#c3beff;border-radius:20px}
 #voiceMode[data-fast=true]{background:#5fe6d810;color:#8ee5dc;border-color:#5fe6d836}
+.voiceBoost{margin:14px 0;padding:15px 16px;border-radius:16px;background:#8886ff10;border:1px solid #aca7ff38}
+.voiceBoost strong{color:#dedcff;font-size:15px}
+.voiceBoost button{width:100%;font-size:14px;min-height:42px}
 #listen[aria-busy=true] svg{animation:loadingVoice 1.25s linear infinite}
 @keyframes loadingVoice{to{transform:rotate(360deg)}}
 #listen[aria-pressed=true]{background:#9e94ff20;color:#c7baff}

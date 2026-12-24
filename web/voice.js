@@ -20,6 +20,7 @@ class Talk {
   }
   cancel(){
     this.playing++
+    if(typeof deviceVoice!=='undefined')deviceVoice.cancel()
     window.speechSynthesis?.cancel()
     this.source?.stop();this.source=null
     for(const node of this.scheduled){node.onended=null;node.stop()}
@@ -110,16 +111,27 @@ class Talk {
       count++
       // Decoders can finish out of order. Publish only the contiguous prefix.
       decode=decode.then(async()=>{
-        const buffer=await ctx.decodeAudioData(data)
+        let buffer
+        if(device==='device'){
+          buffer=ctx.createBuffer(1,data.length,22050)
+          buffer.copyToChannel(data,0)
+        }else buffer=await ctx.decodeAudioData(data)
         if(!buffer.length||!buffer.duration)throw Error('语音为空，请再点一次喇叭')
         entry.parts.push(buffer)
         for(const listener of entry.listeners)listener(buffer,device)
       })
       decode.catch(()=>{})
     }
-    entry.done=request('/speak',{id:c.id,text,voice:c.voice,warmNext},true,event=>{
+    const cloud=()=>request('/speak',{id:c.id,text,voice:c.voice,warmNext},true,event=>{
       if(event.audio)enqueue(Uint8Array.from(atob(event.audio),x=>x.charCodeAt(0)).buffer,event.device)
-    }).then(async result=>{
+    })
+    const accelerated=typeof deviceVoice!=='undefined'&&deviceVoice.ready()
+    const render=accelerated?deviceVoice.speak(text,c.voice,enqueue).catch(err=>{
+      if(count||err.message==='已取消')throw err
+      notice('本句改用服务器合成，仍是 '+c.voice)
+      return cloud()
+    }):cloud()
+    entry.done=render.then(async result=>{
       if(typeof result?.byteLength==='number')enqueue(result,'')
       else if(result?.parts!==count)throw Error('语音传输中断，请重试')
       await decode

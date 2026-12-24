@@ -146,6 +146,21 @@ class PublicVoiceApiTests(unittest.TestCase):
             self.assertEqual(r.status_code,400)
             render.assert_not_called()
 
+    def test_device_only_receives_public_assets_and_per_phrase_features(self):
+        for file in ('private-flow.onnx','tone_converter.onnx','gpt1.npy','gpt2.npy','voices.bin'):
+            self.assertEqual(self.session.get(self.url+'/'+file,timeout=3).status_code,404)
+        r=self.session.get(self.url+'/pronunciation.js',timeout=3)
+        self.assertIn('wasm-unsafe-eval',r.headers['Content-Security-Policy'])
+        with patch.object(engine,'prepare_flow'),patch.object(engine,'voice_sample') as ref, \
+                patch.object(engine,'_voice_features',return_value=engine.np.zeros((1,192,8))) as run:
+            for voice in ('gpt1','gpt2','unknown'):
+                r=self.session.post(self.url+'/tone',headers={'X-Echo-Voice':voice},data=bytes(4096),timeout=5)
+                if voice=='unknown':self.assertEqual(r.status_code,400)
+                else:
+                    self.assertEqual(len(r.content),192*8*4)
+                    self.assertEqual(ref.call_args.args[0]['voice'],voice)
+            self.assertEqual(run.call_count,2)
+
     def test_stream_flushes_first_phrase_and_caches_whole_line(self):
         second=threading.Event()
         fixture=engine.wave_bytes(b'\0\0'*32,22050)
