@@ -1,5 +1,6 @@
 """Exercise public voice selection with silent fixture bytes and mocked inference."""
 import importlib
+import base64
 import json
 import os
 import sys
@@ -144,6 +145,50 @@ class PublicVoiceApiTests(unittest.TestCase):
             r=self.session.post(self.url+'/speak',json={'id':1,'voice':'../../private','text':'fixture'},timeout=5)
             self.assertEqual(r.status_code,400)
             render.assert_not_called()
+
+    def test_stream_flushes_first_phrase_and_caches_whole_line(self):
+        second=threading.Event()
+        fixture=engine.wave_bytes(b'\0\0'*32,22050)
+        def segments(*args):
+            yield 'gpu',fixture
+            if not second.wait(3):raise AssertionError('first clip was buffered')
+            yield 'gpu',fixture
+        data={'id':1,'voice':'gpt2','text':'Really good. How about tomorrow?'}
+        headers={'Accept':'application/x-ndjson'}
+        with patch.object(engine,'voice_sample'),patch.object(engine,'speech_stream',side_effect=segments) as render:
+            with self.session.post(self.url+'/speak',json=data,headers=headers,stream=True,timeout=5) as r:
+                lines=(json.loads(line) for line in r.iter_lines(chunk_size=1))
+                self.assertEqual(next(lines)['stage'],'rendering')
+                self.assertEqual(base64.b64decode(next(lines)['audio']),fixture)
+                second.set()
+                self.assertEqual(next(lines)['device'],'gpu')
+                self.assertEqual(next(lines)['result']['parts'],2)
+            replay=self.session.post(self.url+'/speak',json=data,headers=headers,timeout=5)
+            rows=[json.loads(line) for line in replay.iter_lines()]
+            self.assertEqual(rows[1]['device'],'cache')
+            self.assertEqual(base64.b64decode(rows[1]['audio']),engine.wave_bytes(b'\0\0'*64,22050))
+            render.assert_called_once()
+
+    def test_gpu_interruption_continues_without_repeating(self):
+        def gpu(text,voice):
+            yield b'first'
+            raise requests.ConnectionError()
+        with patch.object(engine,'gpu_stream',side_effect=gpu),patch.object(engine,'cpu_stream',return_value=[b'second']) as cpu:
+            parts=list(engine.speech_stream(1,'What a surprise! What happened next?',{'voice':'gpt1'},True))
+            self.assertEqual(parts,[('gpu',b'first'),('cpu',b'second')])
+            self.assertEqual(cpu.call_args.args[1],'What happened next?')
+
+    def test_gpu_request_contains_only_text_and_preset(self):
+        from unittest.mock import MagicMock
+        fixture=engine.wave_bytes(b'\0\0'*80,22050)
+        response=MagicMock()
+        response.__enter__.return_value.iter_lines.return_value=[base64.b64encode(fixture)]
+        with patch.dict(os.environ,ECHO_GPU_URL='https://example--echo.modal.run',ECHO_GPU_TOKEN='x'*32), \
+                patch.object(requests,'post',return_value=response) as post:
+            self.assertTrue(engine.gpu_enabled())
+            self.assertEqual(list(engine.gpu_stream('Hello there!','gpt1')),[fixture])
+            self.assertEqual(post.call_args.kwargs['json'],{'text':'Hello there!','voice':'gpt1'})
+            self.assertFalse(post.call_args.kwargs['allow_redirects'])
 
     def test_save_both_voices(self):
         with patch.object(engine,'voice_sample',return_value=Path('fixture.npy')):

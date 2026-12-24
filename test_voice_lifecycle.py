@@ -106,6 +106,20 @@ class ModelLifecycleTests(unittest.TestCase):
         self.assertEqual(' '.join(chunks),' '.join(text.split()))
         self.assertTrue(all(len(chunk.split())<=12 for chunk in chunks))
 
+    def test_stream_segments_share_one_model_load_and_keep_punctuation(self):
+        from unittest.mock import Mock
+        line='I met Dr. Lee. Have you ever visited her office?'
+        self.assertEqual(engine.phrases(line),['I met Dr. Lee.','Have you ever visited her office?'])
+        sherpa=self.fake_sherpa()
+        sherpa.OfflineTts=Mock(wraps=sherpa.OfflineTts)
+        with patch.dict(sys.modules,sherpa_onnx=sherpa),patch.object(engine,'voice_sample'), \
+                patch.object(engine,'_timbre_convert',return_value=b'fixture') as convert:
+            self.assertEqual(list(engine.cpu_stream(1,line,{'voice':'gpt2'})),[b'fixture']*2)
+            sherpa.OfflineTts.assert_called_once()
+            self.assertEqual(convert.call_count,2)
+            self.assertIsNone(engine.tts)
+            self.assertFalse(engine.voice_lock.locked())
+
     def test_recognition_releases_model_before_voice(self):
         class Recognizer:
             def __init__(self,*args):pass

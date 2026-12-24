@@ -10,7 +10,7 @@ const element=k=>{
   return nodes.get(k)
 }
 const response={public:true,connected:true,current:1,chats:[{name:'Test',id:1,role:'friend',voice:'gpt2',speed:1,patterns:[],done:[]}],messages:[{text:'Test line',id:1,role:'assistant'}]}
-let voices=0,custom=0,requests=0,release,complete
+let voices=0,custom=0,requests=0,release,complete,sendMore
 const synth={getVoices:()=>[],cancel(){},speak(u){voices++;u.onstart();queueMicrotask(u.onend)}}
 const context=vm.createContext({
   window:{speechSynthesis:synth,TextDecoder,ReadableStream,addEventListener(){},
@@ -19,13 +19,22 @@ const context=vm.createContext({
       async decodeAudioData(){return {length:1,duration:1}}
       createBufferSource(){return {connect(){},stop(){},playbackRate:{},start(){custom++;queueMicrotask(this.onended)}}}
     }},
-  speechSynthesis:synth,SpeechSynthesisUtterance:class{},TextDecoder,
+  speechSynthesis:synth,SpeechSynthesisUtterance:class{},TextDecoder,atob,
   document:{body:element('body'),addEventListener(){},querySelector:element,querySelectorAll:()=>[]},
   localStorage:{echoNotice:'1'},navigator:{},deviceHistory:{save:s=>s},petArt:()=>'',clearTimeout,
   setTimeout:(...args)=>setTimeout(...args).unref(),
   fetch:async(path,options)=>{
     if(path==='/speak'){
       requests++
+      if(options.body.includes('streaming')){
+        assert.equal(options.headers.Accept,'application/x-ndjson')
+        const encode=line=>new TextEncoder().encode(JSON.stringify(line)+'\n')
+        return new Response(new ReadableStream({start(c){
+          const part=encode({audio:'AAA=',device:'gpu'})
+          c.enqueue(part.slice(0,3));c.enqueue(part.slice(3))
+          sendMore=()=>{c.enqueue(part);c.enqueue(encode({result:{parts:2}}));c.close()}
+        }}),{headers:{'Content-Type':'application/x-ndjson'}})
+      }
       return {ok:true,arrayBuffer:()=>new Promise(r=>release=()=>r(new ArrayBuffer(2)))}
     }
     if(path==='/turn'){
@@ -82,5 +91,18 @@ const mode=()=>element('body').dataset.mode
   complete();await customTurn
   assert.equal(custom,3,'custom audio must only play once')
   assert.equal(mode(),'idle')
+  const streaming=vm.runInContext('say("streaming test")',context)
+  await tick()
+  assert.equal(custom,4,'first part plays before the stream closes')
+  sendMore();await streaming
+  assert.equal(custom,5)
+  await vm.runInContext('say("streaming test")',context)
+  assert.equal(custom,7,'both decoded parts play on replay')
+  const interrupted=vm.runInContext('say("streaming interruption")',context)
+  await tick()
+  assert.equal(custom,8)
+  vm.runInContext('stopTalk()',context)
+  sendMore();await interrupted;await tick()
+  assert.equal(custom,8,'late part must remain silent after stop')
   console.log('PASS: playback button, repeated tap, cache, early English, switching modes, stale audio suppression')
 })().catch(e=>{console.error(e);process.exitCode=1})

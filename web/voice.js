@@ -12,6 +12,7 @@ function pcm16(samples,rate){
 class Talk {
   ctx=null; stream=null; active=false; token=0; source=null; playing=0
   clips=new Map()
+  scheduled=new Set()
   unlock(){
     if(!this.ctx||this.ctx.state==='closed')this.ctx=new (window.AudioContext||window.webkitAudioContext)()
     if(this.ctx.state!='running')this.ctx.resume().catch(()=>{})
@@ -21,6 +22,8 @@ class Talk {
     this.playing++
     window.speechSynthesis?.cancel()
     this.source?.stop();this.source=null
+    for(const node of this.scheduled){node.onended=null;node.stop()}
+    this.scheduled.clear()
     this.finish?.();this.finish=null;this.utterance=null
   }
   stop(){
@@ -101,17 +104,79 @@ class Talk {
     const key=JSON.stringify([c.id,c.voice,text.trim()])
     if(this.clips.has(key))return this.clips.get(key)
     const warmNext=this.active&&typeof dictation!=='undefined'&&dictation.ready()
-    const pending=request('/speak',{id:c.id,text,voice:c.voice,warmNext},true)
-      .then(data=>ctx.decodeAudioData(data)).then(buffer=>{
+    const entry={parts:[],listeners:new Set()}
+    let decode=Promise.resolve(),count=0
+    const enqueue=(data,device)=>{
+      count++
+      // Decoders can finish out of order. Publish only the contiguous prefix.
+      decode=decode.then(async()=>{
+        const buffer=await ctx.decodeAudioData(data)
         if(!buffer.length||!buffer.duration)throw Error('语音为空，请再点一次喇叭')
-        return buffer
-      }).catch(err=>{
-        if(this.clips.get(key)===pending)this.clips.delete(key)
-        throw err
+        entry.parts.push(buffer)
+        for(const listener of entry.listeners)listener(buffer,device)
       })
-    this.clips.set(key,pending)
+      decode.catch(()=>{})
+    }
+    entry.done=request('/speak',{id:c.id,text,voice:c.voice,warmNext},true,event=>{
+      if(event.audio)enqueue(Uint8Array.from(atob(event.audio),x=>x.charCodeAt(0)).buffer,event.device)
+    }).then(async result=>{
+      if(typeof result?.byteLength==='number')enqueue(result,'')
+      else if(result?.parts!==count)throw Error('语音传输中断，请重试')
+      await decode
+      if(!count)throw Error('没有收到语音')
+    }).catch(err=>{
+      if(this.clips.get(key)===entry)this.clips.delete(key)
+      throw err
+    })
+    this.clips.set(key,entry)
     if(this.clips.size>12)this.clips.delete(this.clips.keys().next().value)
-    return pending
+    return entry
+  }
+  async playClips(ctx,c,text,id,started){
+    const entry=this.clip(ctx,c,text)
+    let next=0,index=0,done=false,chain=Promise.resolve(),timer
+    const nodes=new Set()
+    let finish,fail
+    const playback=new Promise((resolve,reject)=>{finish=resolve;fail=reject})
+    this.finish=finish
+    const schedule=(buffer,device)=>{
+      chain=chain.then(async()=>{
+        if(id!==this.playing)return
+        if(ctx.state!=='running')await Promise.race([ctx.resume().catch(()=>{}),new Promise(r=>setTimeout(r,1200))])
+        if(id!==this.playing)return
+        if(ctx.state!=='running')throw Error('语音已就绪，请回到前台再点一次播放')
+        clearTimeout(timer)
+        const node=ctx.createBufferSource()
+        node.buffer=buffer;node.playbackRate.value=c.speed
+        node.connect(ctx.destination)
+        const at=Math.max(ctx.currentTime||0,next)
+        next=at+buffer.duration/c.speed
+        nodes.add(node);this.scheduled.add(node)
+        node.onended=()=>{
+          nodes.delete(node);this.scheduled.delete(node)
+          if(id!==this.playing||nodes.size)return
+          if(done)finish()
+          else timer=setTimeout(()=>{if(id===this.playing&&!done&&!nodes.size)started('waiting')},250)
+        }
+        node.start(at)
+        if(nodes.size===1)started(device,index+1)
+        index++
+      })
+      chain.catch(fail)
+    }
+    entry.listeners.add(schedule)
+    for(const buffer of entry.parts)schedule(buffer,'cache')
+    entry.done.then(()=>chain).then(()=>{
+      done=true
+      if(!nodes.size)finish()
+    }).catch(fail)
+    try{await playback}
+    finally{
+      clearTimeout(timer)
+      entry.listeners.delete(schedule)
+      if(this.finish===finish)this.finish=null
+      for(const n of nodes){n.onended=null;this.scheduled.delete(n);n.stop()}
+    }
   }
   async play(text,c,strict=false,started=()=>{}){
     if(!text)return
@@ -120,8 +185,8 @@ class Talk {
     if(!['lower','system'].includes(c.voice)){
       const ctx=this.unlock()
       try{
-        const buffer=['gpt1','gpt2'].includes(c.voice)?await this.clip(ctx,c,text):
-          await ctx.decodeAudioData(await request('/speak',{id:c.id,text},true))
+        if(['gpt1','gpt2'].includes(c.voice))return await this.playClips(ctx,c,text,id,started)
+        const buffer=await ctx.decodeAudioData(await request('/speak',{id:c.id,text},true))
         if(id!==this.playing)return
         // Safari can suspend a context while a long server-side synthesis is
         // pending, even when it was unlocked by the original tap.

@@ -118,15 +118,21 @@ def _linear_spec(a):
     frames=np.stack([a[i*hop:i*hop+n_fft] for i in range(1+(len(a)-n_fft)//hop)])
     return np.sqrt(np.abs(np.fft.rfft(frames*np.hanning(n_fft),axis=1))**2+1e-6).T.astype('f4')
 
-def _timbre_convert(samples,rate,ref_path):
+def _load_converter(cuda=False):
     global vc_ref,vc_converter
     import onnxruntime as ort
     if vc_ref is None:
         opts=ort.SessionOptions();opts.inter_op_num_threads=1;opts.intra_op_num_threads=1
         opts.enable_cpu_mem_arena=False
         opts.enable_mem_pattern=False
-        vc_ref=ort.InferenceSession('models/tone/tone_ref_encoder.onnx',sess_options=opts,providers=['CPUExecutionProvider'])
-        vc_converter=ort.InferenceSession('models/tone/tone_converter.onnx',sess_options=opts,providers=['CPUExecutionProvider'])
+        providers=['CUDAExecutionProvider','CPUExecutionProvider'] if cuda else ['CPUExecutionProvider']
+        vc_ref=ort.InferenceSession('models/tone/tone_ref_encoder.onnx',sess_options=opts,providers=providers)
+        vc_converter=ort.InferenceSession('models/tone/tone_converter.onnx',sess_options=opts,providers=providers)
+        if cuda and any(m.get_providers()[0]!='CUDAExecutionProvider' for m in (vc_ref,vc_converter)):
+            raise RuntimeError('CUDA provider unavailable')
+
+def _timbre_convert(samples,rate,ref_path):
+    _load_converter()
     src=_resample(samples,rate)
     def emb(spec):
         return vc_ref.run(None,{'spec':spec.T[None,:,:]})[0]
@@ -187,6 +193,88 @@ def _base_speech(text):
         frames.append(np.asarray(a.samples,dtype='f4'))
     if not frames:raise ValueError('请输入试听内容')
     return np.concatenate(frames),a.sample_rate
+
+def phrases(text):
+    """Prefer a short complete thought. Preserve abbreviations and word order."""
+    words=text.split()
+    if text in BUILTIN_LINES:return [text]
+    parts=[]
+    while words:
+        n=min(12,len(words))
+        for k in range(2,n+1):
+            w=words[k-1].rstrip('"”’')
+            if len(words)-k<2:break
+            if re.fullmatch(r'(?:mr|ms|mrs|dr|prof|st|vs|[a-z]|(?:[a-z]\.)+[a-z])\.',w,re.I):continue
+            if w.endswith(('.','?','!',';')) or (k>=5 and w.endswith(',')):
+                n=k
+                break
+        if n==12 and len(words)==13:n=10
+        parts.append(' '.join(words[:n]))
+        del words[:n]
+    return parts
+
+def cpu_stream(i,text,c):
+    # Prepare all bases together, then convert them one at a time. Reloading
+    # both models at every comma would dominate runtime on the small instance.
+    parts=phrases(text)
+    if len(parts)<2:
+        yield render_voice(i,text,c)
+        return
+    with voice_lock:
+        try:bases=[_base_speech(part) for part in parts]
+        finally:_release_speech_models()
+        try:
+            ref=voice_sample(c,i)
+            for samples,rate in bases:
+                yield _timbre_convert(samples,rate,ref)
+        finally:_release_speech_models()
+
+def gpu_enabled():
+    return bool(re.fullmatch(r'https://[a-z0-9-]+\.modal\.run/?',os.getenv('ECHO_GPU_URL',''))
+                and len(os.getenv('ECHO_GPU_TOKEN',''))>=32)
+
+def gpu_stream(text,voice):
+    # Only send the spoken English and the selected preset. No conversation
+    # history, cookies, user recordings or language model keys go to the worker.
+    url=os.environ['ECHO_GPU_URL']
+    headers={'Authorization':'Bearer '+os.environ['ECHO_GPU_TOKEN']}
+    parts=phrases(text)
+    received=0
+    with requests.post(url,headers=headers,json={'text':text,'voice':voice},timeout=(4,35),
+                       allow_redirects=False,stream=True) as response:
+        response.raise_for_status()
+        for line in response.iter_lines(chunk_size=2048):
+            if not line:continue
+            if len(line)>1500000 or received>=len(parts):raise RuntimeError('Unexpected GPU response')
+            clip=base64.b64decode(line,validate=True)
+            with wave.open(io.BytesIO(clip)) as w:
+                if (w.getnchannels(),w.getsampwidth(),w.getframerate())!=(1,2,22050) or not w.getnframes():
+                    raise RuntimeError('Invalid GPU audio')
+            received+=1
+            yield clip
+    if received!=len(parts):raise RuntimeError('Incomplete GPU response')
+
+def speech_stream(i,text,c,use_gpu):
+    sent=0
+    if use_gpu:
+        try:
+            for clip in gpu_stream(text,c['voice']):
+                sent+=1
+                yield 'gpu',clip
+            return
+        except Exception as exc:
+            print('GPU fallback',type(exc).__name__,flush=True)
+            if sent:text=' '.join(phrases(text)[sent:])
+    if text and text.strip():
+        for clip in cpu_stream(i,text,c):yield 'cpu',clip
+
+def join_clips(clips):
+    if len(clips)==1:return clips[0]
+    pcm=bytearray()
+    for clip in clips:
+        with wave.open(io.BytesIO(clip)) as w:
+            pcm.extend(w.readframes(w.getnframes()))
+    return wave_bytes(bytes(pcm),22050)
 
 def render_voice(id,text,profile):
     if profile['voice'] in ('sample','gpt1','gpt2'):
@@ -420,7 +508,7 @@ def respond(c,hist,notes,user,pcm,action,emit=None):
         return user,dict(en="Sorry, I missed that last part. Could you say it a bit slower?",zh="最后那部分我没听清，能慢一点再说一遍吗？"),'引导',''
     if c['cloud'] and key():
         try:
-            if c.get('_preload_voice'):
+            if c.get('_preload_voice') and not gpu_enabled():
                 threading.Thread(target=warm_speaker,daemon=True).start()
             m=cloud(c,hist,notes,user,pcm,target,action,emit)
             if not isinstance(m,dict) or not m.get('en'):raise ValueError()

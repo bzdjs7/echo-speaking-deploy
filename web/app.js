@@ -66,8 +66,8 @@ async function transport(path,data={},audio=false,onEvent){
   const playback=live&&customVoice()&&!fastVoice()?{'X-Echo-Playback':'reference'}:{}
   const r=await fetch(path,{method:'POST',headers:{'X-Echo':'1',...playback,Accept:live?'application/x-ndjson':'*/*','Content-Type':binary?'application/octet-stream':'application/json','X-Chat':chat?.id||0,'X-Last':last?.id||0},
     body:binary?data:JSON.stringify({id:chat?.id,...data})})
+  if(live&&r.ok&&r.headers?.get('content-type')?.includes('application/x-ndjson'))return readEvents(r,onEvent)
   if(audio&&r.ok)return r.arrayBuffer()
-  if(live&&r.ok&&r.headers.get('content-type')?.includes('application/x-ndjson'))return readEvents(r,onEvent)
   let json=await r.json().catch(()=>{throw Error('服务正在重新连接，请稍后再试')})
   if(json.reload){
     if(chat&&path!=='/restore'&&path!=='/history')await refresh(chat.id)
@@ -103,7 +103,7 @@ function renderVoiceMode(){
   const fast=fastVoice()
   b.dataset.fast=String(fast)
   b.textContent=fast?'快速 · 系统美音':'音色 · '+chat.voice
-  b.title=fast?'切换到 '+chat.voice+'，合成可能需要一分钟':'切换到快速系统美音'
+  b.title=fast?'切换到 '+chat.voice+(state.speechGPU?'，支持 GPU 分句播放':'，首次合成可能较慢'):'切换到快速系统美音'
   b.setAttribute('aria-label',b.textContent+'，'+b.title)
 }
 $('#voiceMode').onclick=()=>{
@@ -183,7 +183,7 @@ function apply(s,keepMode=false){
   if(last.kind==='本地'&&chat.cloud&&state.connected&&s.warning)$('#provider').textContent='本地对练'
   if(state.public){
     $('#phone').textContent='安装到 iPhone'
-    const info='设备或 Echo 服务器转写录音，GPT 对话文字经第三方网关处理'
+    const info='设备或 Echo 服务器转写录音，GPT 对话文字经第三方网关处理'+(state.speechGPU?'，参考音色的英文朗读由 Modal 处理':'')
     $('#provider').title=info
     if(!localStorage.echoNotice){notice(info);localStorage.echoNotice='1'}
   }
@@ -233,10 +233,15 @@ async function playLine(text,g){
     $('#status').textContent=c.voice+' 合成中 · '+seconds+' 秒 · 可切换快速美音'
   },1000):null
   try{
-    await talk.play(text,c,custom,()=>{if(g===generation)setMode('speaking')})
+    await talk.play(text,c,custom,(device,index)=>{
+      if(g!==generation)return
+      if(device==='waiting')return setMode('loading',c.voice+' · 正在准备下一句…')
+      const label={gpu:'GPU 加速',cache:'重听',cpu:'分句播放'}[device]
+      setMode('speaking',label?chat.name+' 正在说话 · '+label+(index>1?' · 第 '+index+' 段':''):'')
+    })
     return true
   }catch(e){
-    if(g===generation){stopTalk('朗读未开始 · 点喇叭重试');notice(e.message)}
+    if(g===generation){stopTalk('朗读中断 · 点喇叭重试');notice(e.message)}
     return false
   }finally{if(ticker)clearInterval(ticker)}
 }
@@ -361,7 +366,8 @@ function person(fresh=false){
     if(fresh)box.lastElementChild.remove()
   }
   if(state.public&&(state.voices||[]).length){
-    $('#voice').closest('label').insertAdjacentHTML('afterend','<div class="row"><button type="button" class="secondary" id="previewVoice">试听所选音色</button><span id="previewStatus" role="status" aria-live="polite"></span></div><p>gpt1、gpt2 是两段已授权的参考音色。免费服务器合成较慢，首次试听可能需要约 1–2 分钟。音色为 AI 合成，无法逐一复现原录音中的呼吸和情绪。</p>')
+    const voiceInfo=state.speechGPU?'由 Modal GPU 按句合成，首次启动需要等待。只有待朗读的英文和音色编号随请求发送，音色特征保存在服务端。':'当前使用免费 CPU 分句合成，首次试听可能需要约 1–2 分钟。'
+    $('#voice').closest('label').insertAdjacentHTML('afterend','<div class="row"><button type="button" class="secondary" id="previewVoice">试听所选音色</button><span id="previewStatus" role="status" aria-live="polite"></span></div><p>gpt1、gpt2 是两段已授权的参考音色。'+voiceInfo+'音色为 AI 合成，无法逐一复现原录音中的呼吸和情绪。</p>')
     $('#previewVoice').onclick=async()=>{
       const button=$('#previewVoice'), status=$('#previewStatus'), voice=$('#voice').value
       const selected={...chat,voice}

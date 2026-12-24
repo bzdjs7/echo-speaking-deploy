@@ -29,7 +29,19 @@ _rendering={}
 _clip_lock=threading.Lock()
 _clip_budget=4*1024*1024
 
-def speech(owner,i,text,c):
+_gpu_calls=deque()
+
+def reserve_gpu(owner):
+    if not ai.gpu_enabled():return False
+    with _clip_lock:
+        now=time.monotonic()
+        while _gpu_calls and now-_gpu_calls[0][0]>=86400:_gpu_calls.popleft()
+        if len(_gpu_calls)>=180 or sum(who==owner and now-t<60 for t,who in _gpu_calls)>=12:
+            return False
+        _gpu_calls.append((now,owner))
+        return True
+
+def speech(owner,i,text,c,stream=None):
     if not PUBLIC or c['voice'] not in ('gpt1','gpt2'):
         return ai.render_voice(i,text,c)
     text=text.strip()
@@ -48,7 +60,16 @@ def speech(owner,i,text,c):
             _rendering[key]=future=Future()
     if current is not None:return current.result()
     try:
-        data=ai.render_voice(i,text,c)
+        if stream:
+            clips=[]
+            start=time.monotonic()
+            for device,clip in ai.speech_stream(i,text,c,reserve_gpu(owner)):
+                if not clips:print('First clip',device,round(time.monotonic()-start,2),flush=True)
+                clips.append(clip)
+                stream(device,clip)
+            data=ai.join_clips(clips)
+            print('Speech complete',len(clips),round(time.monotonic()-start,2),flush=True)
+        else:data=ai.render_voice(i,text,c)
         if len(data)<=1024*1024:
             with _clip_lock:
                 _clips[key]=(time.monotonic()+(900 if scope else 86400),data)
@@ -138,7 +159,7 @@ def state(i,desktop,owner='local'):
         chats=[dict(id=r[0],**json.loads(r[1]),sample=not PUBLIC and ai.voice_path(r[0]).exists()) for r in db.execute("select * from chats order by id")]
         voices=[v for v in ('gpt1','gpt2') if ((ai.DATA/'voices'/f'{v}.pcm').is_file() or (Path('data/tones')/f'{v}.npy').is_file())]
         if i not in [c['id'] for c in chats]:i=chats[0]['id']
-        return dict(public=PUBLIC,chats=chats,current=i,messages=history(db,i),memory=notes(db,i),voices=voices,connected=bool(ai.key()),gateway=ai.gateway(),local=ai.MODEL.exists(),desktop=desktop,lan=bool(LAN),date=stamp())
+        return dict(public=PUBLIC,speechGPU=PUBLIC and ai.gpu_enabled(),chats=chats,current=i,messages=history(db,i),memory=notes(db,i),voices=voices,connected=bool(ai.key()),gateway=ai.gateway(),local=ai.MODEL.exists(),desktop=desktop,lan=bool(LAN),date=stamp())
 def turn(i,data,pcm=None,owner='local',emit=None,preload=False):
     with connection(owner) as db:
         c=config(db,i)
@@ -245,7 +266,7 @@ def lan(enable,renew=True):
         return dict(code=pair['code'],sha=pair['sha'],url=url,app=qr(url),cert=qr(f'http://{ip}:{PORT+2}/Echo.cer'))
 
 class Handler(BaseHTTPRequestHandler):
-    def live_turn(self,i,data,pcm):
+    def start_events(self):
         self.protocol_version='HTTP/1.1'
         self.close_connection=True
         self.send_response(200)
@@ -260,6 +281,29 @@ class Handler(BaseHTTPRequestHandler):
             line=json.dumps(event,ensure_ascii=False).encode()+b'\n'
             self.wfile.write(b'%x\r\n'%len(line)+line+b'\r\n')
             self.wfile.flush()
+        return emit
+    def live_speech(self,i,text,c,warm):
+        emit=self.start_events()
+        self.connection.settimeout(15)
+        sent=0
+        def push(device,clip):
+            nonlocal sent
+            sent+=1
+            emit({'audio':base64.b64encode(clip).decode('ascii'),'device':device})
+        try:
+            emit({'stage':'rendering'})
+            audio=speech(self.owner,i,text,c,push)
+            if not sent:push('cache',audio)
+            emit({'result':{'parts':sent}})
+        except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError,TimeoutError):return
+        except ValueError as exc:emit({'error':str(exc) if str(exc) in ('音色合成排队中，请稍后再试','请输入朗读内容') else '语音无法合成，请重试'})
+        except Exception as exc:
+            print('live speech',type(exc).__name__,flush=True)
+            emit({'error':'合成中断，请点喇叭重试'})
+        self.wfile.write(b'0\r\n\r\n')
+        if warm and not ai.gpu_enabled():ai.warm_speaker()
+    def live_turn(self,i,data,pcm):
+        emit=self.start_events()
         try:
             emit({'stage':'recognizing' if pcm else 'replying'})
             warning=turn(i,data,pcm,self.owner,emit,self.headers.get('X-Echo-Playback')=='reference')
@@ -376,6 +420,8 @@ class Handler(BaseHTTPRequestHandler):
                 if v not in ('gpt1','gpt2'):raise ValueError('请选择 gpt1 或 gpt2 试听')
                 ai.voice_sample({'voice':v},i)
                 c={**c,'voice':v}
+            if PUBLIC and c['voice'] in ('gpt1','gpt2') and self.headers.get('Accept')=='application/x-ndjson':
+                return self.live_speech(i,str(data['text'])[:650],c,data.get('warmNext') is True)
             a=speech(owner,i,str(data['text'])[:650],c)
             self.send(a,'audio/wav')
             # During hands-free practice with on-device ASR, reuse playback
