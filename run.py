@@ -26,4 +26,7 @@ for voice,vector in zip(('gpt1','gpt2'),vectors):np.save(tone_dir/f'{voice}.npy'
 ss=importlib.util.spec_from_file_location('public_server',ROOT/'public_server.py')
 server=importlib.util.module_from_spec(ss)
 ss.loader.exec_module(server)
+import threading
+from network_check import check
+threading.Thread(target=check, daemon=True).start()
 server.run()
