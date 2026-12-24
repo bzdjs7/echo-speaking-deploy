@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-title" content="Echo"><meta name="theme-color" content="#0b0e20"><meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/app.webmanifest"><link rel="apple-touch-icon" href="icon180.png"><link rel="icon" href="icon192.png">
+<link rel="stylesheet" href="/style.css"><title>Echo · 英语口语对练</title>
+</head><body>
+<div id="shade"></div>
+<aside>
+<div class="brand"><svg width="35" height="35" viewBox="0 0 36 36" fill="none" aria-hidden="true"><defs><linearGradient id="brand" x2="1" y2="1"><stop stop-color="#75e9ff"/><stop offset=".48" stop-color="#8284ff"/><stop offset="1" stop-color="#d396ff"/></linearGradient></defs><path d="M4 16v6m7-12v17m7-23v28m7-22v16m7-12v6" stroke="url(#brand)" stroke-width="4.4" stroke-linecap="round"/></svg>Echo<button class="icon" id="fold" title="收起侧栏" data-i="panel"></button></div>
+<button id="create"><i data-i="plus"></i>新建对话</button>
+<div class="aside-label">我的对话<button class="icon" title="查找对话" id="find" data-i="search"></button></div>
+<input hidden id="filter" placeholder="搜索人物或身份">
+<nav></nav>
+<footer>
+<button id="memory"><i data-i="brain"></i>专属记忆</button>
+<button id="phone"><i data-i="phone"></i>手机端安装</button>
+<button id="settings"><i data-i="gear"></i>设置</button>
+</footer>
+</aside>
+<main>
+<header>
+<button class="icon" id="expand" data-i="panel" title="打开对话列表"></button>
+<button id="who" title="编辑人物和音色"><strong></strong><i data-i="down"></i><span></span></button>
+<div class="bar">
+<button id="pattern"><i data-i="target"></i><span>句型练习</span></button>
+<button class="icon" id="history" data-i="history" title="对话记录"></button>
+<button class="icon" id="adjust" data-i="tune" title="对练设置"></button>
+</div>
+</header>
+<div id="workspace">
+<section class="scene">
+<div id="twinkles"></div>
+<div id="floor"></div>
+<div id="hero">
+<div class="sound left"></div><button title="编辑人物和音色" id="sprite"></button><div class="sound right"></div>
+</div>
+</section>
+<div id="content">
+<div id="target" hidden></div>
+<div class="caption">
+<div id="last" hidden></div>
+<h1></h1>
+<div class="translation"><span id="zh"></span></div>
+<div class="utilities">
+<button class="icon" id="listen" data-i="volume" title="重听"></button>
+<button class="icon" id="trans" data-i="lang" title="显示或隐藏翻译"></button>
+<button class="icon" id="slow" title="播放语速">1.0×</button>
+</div>
+<div id="hintBox" hidden></div>
+</div>
+<div class="controls">
+<div class="talk">
+<button class="small" id="keyboard" title="键盘输入" data-i="keyboard"></button>
+<button id="mic" title="开始对练" data-i="mic"></button>
+<button class="small" id="hint" title="给我提示" data-i="bulb"></button>
+</div>
+<form id="typing" hidden><button type="button" id="back" data-i="mic" class="icon" title="返回语音"></button><input id="utterance" autocomplete="off" placeholder="输入你想说的话…" maxlength="1000"><button type="submit" id="send" title="发送" data-i="up"></button></form>
+<div id="status" role="status">点击麦克风，开始对练</div>
+<div class="meta"><i data-i="wave"></i>美式英语<b></b>六级水平<b></b><button id="provider"></button></div>
+</div>
+</div>
+</div>
+</main>
+<dialog><div class="modalhead"><h2></h2><button id="close" class="icon" data-i="close" title="关闭"></button></div><div id="body"></div></dialog>
+<div id="toast" hidden role="status"></div>
+<script src="pet.js"></script><script src="voice.js"></script><script src="storage.js"></script><script src="app.js"></script>
+</body></html>
