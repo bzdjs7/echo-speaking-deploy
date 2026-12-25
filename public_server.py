@@ -263,7 +263,7 @@ def lan(enable,renew=True):
             tls=ThreadingHTTPServer((ip,PORT+1),Handler)
             try:http=ThreadingHTTPServer((ip,PORT+2),Handler)
             except Exception:tls.server_close();raise
-            tls.socket=ctx.wrap_socket(tls.socket,ses=state(i,False,self.owner); s['messages']=s.get('messages',[])+[{'role':'assistant','text':"Let's keep going. What happened next?",'zh':'我们继续。后来发生了什么？','hint':'Tell me one more detail.','at':stamp()}]; emit({'result':s|dict(warning='云端暂时不可用，已继续对话')})rver_side=True)
+            tls.socket=ctx.wrap_socket(tls.socket,server_side=True)
             LAN,bootstrap=tls,http
             for s in (LAN,bootstrap):threading.Thread(target=s.serve_forever,daemon=True).start()
             pair.update(ip=ip,sha=sha)
@@ -321,8 +321,22 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):return
         except ValueError as exc:emit({'error':str(exc)[:120]})
         except Exception as exc:
-            print('live turn',type(exc).__name__,flush=True)
-            s=state(i,False,self.owner); s['messages']=s.get('messages',[])+[{'role':'assistant','text':"Let's keep going. What happened next?",'zh':'我们继续。后来发生了什么？','hint':'Tell me one more detail.','at':stamp()}]; emit({'result':s|dict(warning='云端暂时不可用，已继续对话')})
+            # Keep a live turn usable even when a provider or persistence
+            # layer raises outside the normal engine fallback path.  A short
+            # deterministic reply is preferable to a misleading connection
+            # failure.  The detail remains in Render logs for diagnosis.
+            print('live turn',type(exc).__name__,repr(exc),flush=True)
+            try:
+                with connection(self.owner) as db:
+                    c=config(db,i)
+                    fallback=ai.cloud_fallback('',str(data.get('text','')).strip())
+                    message(db,i,'assistant',str(fallback.get('en') or 'Let\'s keep going. What happened next?')[:650],
+                            kind='本地兜底',zh=fallback.get('zh',''),hint=fallback.get('hint',''),tip='')
+                    db.execute('update chats set config=? where id=?',(json.dumps(c),i))
+                emit({'result':state(i,False,self.owner)|dict(warning='云端暂时不可用，已继续对话')})
+            except Exception as fallback_exc:
+                print('live turn fallback',type(fallback_exc).__name__,repr(fallback_exc),flush=True)
+                emit({'error':'对话服务暂时不可用，请稍后再试'})
         self.wfile.write(b'0\r\n\r\n')
     def log_message(self,*a):pass
     def send(self,obj,typ='application/json',code=200,cookie=None):
