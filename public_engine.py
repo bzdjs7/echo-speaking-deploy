@@ -619,8 +619,28 @@ def starter(target,c):
     en,zh,hint=opts[1 if re.search('澶栨暀|鑰佸笀|teacher',role) else 2 if re.search('鏃呰|travel',role) else 0]
     return dict(en=en,zh=zh,hint=hint)
 
+# Keep this matcher deliberately small and pre-compiled.  The previous version
+# contained mojibake inside a nested character class, which made ``re`` raise
+# ``unterminated subpattern`` whenever the user sent a short "I don't know"
+# reply.  That exception escaped the turn handler and the browser reported a
+# misleading "connection interrupted" message.
+_STUCK_RE = re.compile(
+    r"(?:"
+    r"i\s+(?:don't|do not|didn't|did not)\s+(?:know|understand|get it|catch that)"
+    r"|i\s+have\s+no\s+idea"
+    r"|i(?:'m| am)\s+not\s+sure"
+    r"|huh|what|不会|没听懂|听不懂|不明白"
+    r")[.!? ]*",
+    re.IGNORECASE,
+)
+
+
 def stuck(text):
-    return bool(re.fullmatch(r"(?:i (?:don['鈥橾?t|do not|didn['鈥橾?t|did not) (?:know|understand|get it|catch that)|i have no idea|i['鈥橾?m not sure|huh|what|涓嶄細|娌″惉鎳倈鍚笉鎳�)[.!? ]*",text.strip().lower()))
+    try:
+        return bool(_STUCK_RE.fullmatch(str(text).strip()))
+    except re.error:
+        # A malformed user supplied value must never tear down a live turn.
+        return False
 
 def guide(prev,target):
     hint=prev.get('hint') or target
