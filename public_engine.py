@@ -118,7 +118,7 @@ def voice_sample(profile,id):
         if p.exists():return p
         p=Path('data/tones')/f'{v}.npy'
         if p.exists():return p
-        raise ValueError(f'{v} 音色还未安装')
+        raise ValueError(f'{v} 闊宠壊杩樻湭瀹夎')
     return voice_path(id)
 
 def _resample(a,rate,target=22050):
@@ -180,8 +180,8 @@ def warm_flow():
 
 def device_flow(raw,voice):
     if voice not in ('gpt1','gpt2') or not 2048<=len(raw)<=480000 or len(raw)%2:
-        raise ValueError('无效的发音片段')
-    if not voice_lock.acquire(timeout=4):raise ValueError('语音繁忙，请稍后再试')
+        raise ValueError('鏃犳晥鐨勫彂闊崇墖娈�')
+    if not voice_lock.acquire(timeout=4):raise ValueError('璇煶绻佸繖锛岃绋嶅悗鍐嶈瘯')
     try:
         start=time.monotonic()
         prepare_flow()
@@ -220,8 +220,8 @@ def warm_speaker():
     finally:voice_lock.release()
 
 # Only built-in prompts may share their unconverted base between the two voices.
-BUILTIN_LINES=frozenset(("Hey, how’s your day going?", "Hey, how was your day?",
-    "Hey, where should we go this weekend?", "What’s something you learned this week?",
+BUILTIN_LINES=frozenset(("Hey, how鈥檚 your day going?", "Hey, how was your day?",
+    "Hey, where should we go this weekend?", "What鈥檚 something you learned this week?",
     "Sorry, I missed that. Could you say it again?", "Want me to slow down or put that another way?"))
 _base_prompts={}
 
@@ -235,10 +235,10 @@ def _base_speech(text):
     g.speed=1.0
     frames=[]
     for phrase in _speech_chunks(text):
-        a=tts.generate(phrase.replace('’',"'").replace('‘',"'"),g)
+        a=tts.generate(phrase.replace('鈥�',"'").replace('鈥�',"'"),g)
         if not a.sample_rate or not len(a.samples):raise RuntimeError('Speech synthesis returned no samples')
         frames.append(np.asarray(a.samples,dtype='f4'))
-    if not frames:raise ValueError('请输入试听内容')
+    if not frames:raise ValueError('璇疯緭鍏ヨ瘯鍚唴瀹�')
     return np.concatenate(frames),a.sample_rate
 
 def phrases(text):
@@ -249,7 +249,7 @@ def phrases(text):
     while words:
         n=min(12,len(words))
         for k in range(2,n+1):
-            w=words[k-1].rstrip('"”’')
+            w=words[k-1].rstrip('"鈥濃€�')
             if len(words)-k<2:break
             if re.fullmatch(r'(?:mr|ms|mrs|dr|prof|st|vs|[a-z]|(?:[a-z]\.)+[a-z])\.',w,re.I):continue
             if w.endswith(('.','?','!',';')) or (k>=5 and w.endswith(',')):
@@ -280,7 +280,7 @@ def gpu_provider():
     url=os.getenv('ECHO_GPU_URL','')
     if len(os.getenv('ECHO_GPU_TOKEN',''))<32:return ''
     if re.fullmatch(r'https://[a-z0-9-]+\.modal\.run/?',url):return 'Modal'
-    if re.fullmatch(r'https://[a-z0-9-]+\.[a-z0-9-]+\.fcapp\.run/?',url):return '阿里云'
+    if re.fullmatch(r'https://[a-z0-9-]+\.[a-z0-9-]+\.fcapp\.run/?',url):return '闃块噷浜�'
     return ''
 
 def gpu_enabled():
@@ -292,7 +292,7 @@ def gpu_stream(text,voice):
     if not gpu_enabled():raise ValueError('Invalid GPU configuration')
     url=os.environ['ECHO_GPU_URL']
     headers={'Authorization':'Bearer '+os.environ['ECHO_GPU_TOKEN']}
-    if gpu_provider()=='阿里云':
+    if gpu_provider()=='闃块噷浜�':
         headers={'X-Echo-Auth':os.environ['ECHO_GPU_TOKEN']}
     parts=phrases(text)
     received=0
@@ -355,7 +355,7 @@ def render_voice(id,text,profile):
                     convert=round(time.monotonic()-converted,2),warm=warm,reused=reuse),flush=True)
     import websocket
     token=official_key()
-    if not token:raise ValueError("此音色仅支持 OpenAI 官方账户")
+    if not token:raise ValueError("姝ら煶鑹蹭粎鏀寔 OpenAI 瀹樻柟璐︽埛")
     v=profile['voice']
     if v.startswith('voice_'):v={'id':v}
     ws=websocket.create_connection("wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini",
@@ -422,17 +422,35 @@ def parse_chat_reply(text,provider):
     if provider=='deepseek':
         plain=re.sub(r'^\s*```(?:json)?\s*|\s*```\s*$','',text,flags=re.I).strip()
         if plain:return {'en':plain}
-    raise ValueError('对话模型没有返回有效 JSON')
+    raise ValueError('瀵硅瘽妯″瀷娌℃湁杩斿洖鏈夋晥 JSON')
+
+def _message_text(message):
+    """Extract text from the response shapes used by DeepSeek-compatible gateways."""
+    if not isinstance(message,dict):
+        return ''
+    content=message.get('content')
+    if isinstance(content,str) and content.strip():
+        return content
+    if isinstance(content,list):
+        parts=[]
+        for part in content:
+            if isinstance(part,str):parts.append(part)
+            elif isinstance(part,dict):
+                value=part.get('text') or part.get('content')
+                if isinstance(value,str):parts.append(value)
+        joined=''.join(parts).strip()
+        if joined:return joined
+    return ''
 
 def call(messages,audio=False,emit=None):
     provider=chat_provider()
     if provider=='deepseek':
-        if audio:raise ValueError('DeepSeek 对话暂不接收音频')
+        if audio:raise ValueError('DeepSeek 瀵硅瘽鏆備笉鎺ユ敹闊抽')
         base='https://api.deepseek.com'
         token=os.getenv('DEEPSEEK_API_KEY','').strip()
         model=os.getenv('ECHO_CHAT_MODEL','deepseek-chat').strip() or 'deepseek-chat'
     elif provider=='gateway':
-        if audio:raise ValueError('网关仅支持文字')
+        if audio:raise ValueError('缃戝叧浠呮敮鎸佹枃瀛�')
         base='https://api.aixhub.vip'
         token=gateway_key() if gateway() else ''
         model='gpt-5.4-mini'
@@ -440,12 +458,12 @@ def call(messages,audio=False,emit=None):
         base='https://api.openai.com'
         token=official_key()
         model='gpt-audio-mini' if audio else 'gpt-4.1-mini'
-    if not token:raise ValueError('尚未配置对话服务')
+    if not token:raise ValueError('灏氭湭閰嶇疆瀵硅瘽鏈嶅姟')
     body={'model':model,'messages':messages}
     if provider!='deepseek':body['store']=False
     body['max_tokens' if provider=='deepseek' else 'max_completion_tokens']=450
     if audio:body['modalities']=['text']
-    else:body['response_format']={'type':'json_object'}
+    elif provider!='deepseek':body['response_format']={'type':'json_object'}
     # DeepSeek's compatible stream may close before a complete JSON object arrives. Keep its full-response path reliable; the gateway continues streaming.
     streaming=bool(emit and provider=='gateway')
     if streaming:
@@ -464,10 +482,35 @@ def call(messages,audio=False,emit=None):
                 raise
             choices=payload.get('choices') or []
             message=choices[0].get('message') if choices and isinstance(choices[0],dict) else None
-            out=message.get('content') if isinstance(message,dict) else ''
-            if provider=='deepseek' and not (isinstance(out,str) and out.strip()):
-                print('DeepSeek empty content',r.status_code,r.headers.get('content-type',''),len(choices),choices[0].get('finish_reason') if choices else '',flush=True)
-                raise ValueError('DeepSeek returned empty content')
+            out=_message_text(message)
+            if provider=='deepseek' and not out:
+                # Some compatible DeepSeek deployments return an empty content field
+                # when JSON mode is negotiated. Retry once without any response-mode
+                # hint. The system prompt still requires a single JSON object.
+                print('DeepSeek empty content, retrying plain mode',r.status_code,
+                      r.headers.get('content-type',''),len(choices),
+                      choices[0].get('finish_reason') if choices else '',flush=True)
+                retry=dict(body)
+                retry.pop('response_format',None)
+                retry['max_tokens']=320
+                with requests.post(base+'/v1/chat/completions',
+                        headers={'Authorization':'Bearer '+token},json=retry,
+                        timeout=(7,32),allow_redirects=False) as rr:
+                    rr.raise_for_status()
+                    try:rp=rr.json()
+                    except ValueError:
+                        print('DeepSeek retry non-JSON response',rr.status_code,
+                              rr.headers.get('content-type',''),len(rr.content),flush=True)
+                        raise
+                    rc=rp.get('choices') or []
+                    rm=rc[0].get('message') if rc and isinstance(rc[0],dict) else None
+                    out=_message_text(rm)
+                    if not out:
+                        print('DeepSeek retry empty content',rr.status_code,
+                              rr.headers.get('content-type',''),len(rc),
+                              rc[0].get('finish_reason') if rc else '',
+                              sorted(rm.keys()) if isinstance(rm,dict) else [],flush=True)
+                        raise ValueError('DeepSeek returned empty content')
     try:return parse_chat_reply(out,provider)
     except ValueError:
         if provider=='deepseek':print('DeepSeek unrecognized reply',len(out) if isinstance(out,str) else -1,repr(out[:1]) if isinstance(out,str) else type(out).__name__,flush=True)
@@ -489,7 +532,7 @@ Return JSON in this exact order. First "en" (spoken reply), then "zh" (Chinese t
         content=[{'type':'input_audio','input_audio':{'data':base64.b64encode(wave_bytes(pcm)).decode(),'format':'wav'}}]
     else:content=user or 'Start the practice now with a new inviting question suited to the target.'
     result=call(msgs+[{'role':'user','content':content}],bool(pcm),emit)
-    if '�' in str(result.get('zh','')):result['zh']=translate(result.get('en',''))
+    if '锟�' in str(result.get('zh','')):result['zh']=translate(result.get('en',''))
     return result
 
 def generate(prompt,limit=82,translation=False):
@@ -517,16 +560,16 @@ Have a casual American English conversation with a college student. Respond dire
 
 def translate(s):
     if not MODEL.exists():return ''
-    for prompt in ['请将下面的英文句子完整翻译成简体中文。\n英文：'+s[:610]+'\n中文：','<|im_start|>user\n翻译成简体中文：'+s[:610]+'<|im_end|>\n<|im_start|>assistant\n中文翻译：']:
+    for prompt in ['璇峰皢涓嬮潰鐨勮嫳鏂囧彞瀛愬畬鏁寸炕璇戞垚绠€浣撲腑鏂囥€俓n鑻辨枃锛�'+s[:610]+'\n涓枃锛�','<|im_start|>user\n缈昏瘧鎴愮畝浣撲腑鏂囷細'+s[:610]+'<|im_end|>\n<|im_start|>assistant\n涓枃缈昏瘧锛�']:
         out=generate(prompt,130,True)
-        if re.search('[一-龥]',out):return out.strip('「」“” ')
+        if re.search('[涓€-榫',out):return out.strip('銆屻€嶁€溾€� ')
     return ''
 
 def match(pat,text):
     def clean(s):
-        s=s.lower().replace('’',"'").replace("i'm","i am").replace("i'd","i would").replace("i've","i have").replace("i'll","i will").replace("don't","do not")
+        s=s.lower().replace('鈥�',"'").replace("i'm","i am").replace("i'd","i would").replace("i've","i have").replace("i'll","i will").replace("don't","do not")
         return re.sub(r"[^a-z0-9']+",' ',s).strip()
-    parts=[clean(x) for x in re.split(r'\.{2,}|…+|_+|\[.*?\]|\(.*?\)|\b(?:sth|sb|somebody|something)\b',pat,flags=re.I)]
+    parts=[clean(x) for x in re.split(r'\.{2,}|鈥�+|_+|\[.*?\]|\(.*?\)|\b(?:sth|sb|somebody|something)\b',pat,flags=re.I)]
     parts=[r'\b'+re.escape(x)+r'\b' for x in parts if x]
     tokens=clean(text).split()
     pos=0
@@ -542,68 +585,68 @@ def fact_of(user):
     return ''
 
 prompts=[
- ("if i were","Imagine you could be someone else for a day. Who would you be?","假如能当一天别人，你会选谁？","If I were a pilot, I’d fly to Alaska."),
- ("if i had","What would you do with an extra hour each day?","如果每天多出一小时，你会做什么？","If I had an extra hour, I’d go swimming."),
- ("would rather","We’ve got a free evening. Would you pick a movie or a walk?","今晚有空，你会选看电影还是散步？","I’d rather take a walk than watch a movie."),
- ("used to","What did you love doing as a kid that you rarely do now?","小时候喜欢做什么，现在却很少做了？","I used to ride my bike after school."),
- ("looking forward","What’s one thing you’re excited about this week?","这周有什么让你期待的事吗？","I’m looking forward to seeing my friends."),
- ("as far as","Do you think students should have a part-time job?","你觉得大学生应该兼职吗？","As far as I’m concerned, it’s worth a try."),
- ("not only","What are two things you like about your best friend?","你最好的朋友有哪些优点？说两个吧。","She’s not only funny but also a great listener."),
- ("the more","How does your confidence change as you practice speaking?","随着练习增多，你的自信心有何变化？","The more I practice, the more confident I feel."),
- ("wish","What’s one thing you’d change about your life right now?","现在的生活中，你最想改变什么？","I wish I had more time to travel."),
- ("it takes","How long is your trip to school or work?","你去上学或上班要花多长时间？","It takes me about twenty minutes to get there.")]
+ ("if i were","Imagine you could be someone else for a day. Who would you be?","鍋囧鑳藉綋涓€澶╁埆浜猴紝浣犱細閫夎皝锛�","If I were a pilot, I鈥檇 fly to Alaska."),
+ ("if i had","What would you do with an extra hour each day?","濡傛灉姣忓ぉ澶氬嚭涓€灏忔椂锛屼綘浼氬仛浠€涔堬紵","If I had an extra hour, I鈥檇 go swimming."),
+ ("would rather","We鈥檝e got a free evening. Would you pick a movie or a walk?","浠婃櫄鏈夌┖锛屼綘浼氶€夌湅鐢靛奖杩樻槸鏁ｆ锛�","I鈥檇 rather take a walk than watch a movie."),
+ ("used to","What did you love doing as a kid that you rarely do now?","灏忔椂鍊欏枩娆㈠仛浠€涔堬紝鐜板湪鍗村緢灏戝仛浜嗭紵","I used to ride my bike after school."),
+ ("looking forward","What鈥檚 one thing you鈥檙e excited about this week?","杩欏懆鏈変粈涔堣浣犳湡寰呯殑浜嬪悧锛�","I鈥檓 looking forward to seeing my friends."),
+ ("as far as","Do you think students should have a part-time job?","浣犺寰楀ぇ瀛︾敓搴旇鍏艰亴鍚楋紵","As far as I鈥檓 concerned, it鈥檚 worth a try."),
+ ("not only","What are two things you like about your best friend?","浣犳渶濂界殑鏈嬪弸鏈夊摢浜涗紭鐐癸紵璇翠袱涓惂銆�","She鈥檚 not only funny but also a great listener."),
+ ("the more","How does your confidence change as you practice speaking?","闅忕潃缁冧範澧炲锛屼綘鐨勮嚜淇″績鏈変綍鍙樺寲锛�","The more I practice, the more confident I feel."),
+ ("wish","What鈥檚 one thing you鈥檇 change about your life right now?","鐜板湪鐨勭敓娲讳腑锛屼綘鏈€鎯虫敼鍙樹粈涔堬紵","I wish I had more time to travel."),
+ ("it takes","How long is your trip to school or work?","浣犲幓涓婂鎴栦笂鐝鑺卞闀挎椂闂达紵","It takes me about twenty minutes to get there.")]
 def starter(target,c):
     for token,en,zh,hint in prompts:
         if token in target.lower():return dict(en=en,zh=zh,hint=hint)
-    if target:return dict(en="Can you tell me something about your life using today’s expression?",zh="能用今天的句型说说你的生活吗？",hint=target)
-    opts=[("Hey, how’s your day going?","嗨，今天过得怎么样？","Pretty good! I went for a walk after lunch."),
-          ("What’s something you learned this week?","这周你学到了什么？","I learned how to make a short presentation."),
-          ("Hey, where should we go this weekend?","嘿，我们这周末去哪儿好？","How about a picnic by the lake?")]
+    if target:return dict(en="Can you tell me something about your life using today鈥檚 expression?",zh="鑳界敤浠婂ぉ鐨勫彞鍨嬭璇翠綘鐨勭敓娲诲悧锛�",hint=target)
+    opts=[("Hey, how鈥檚 your day going?","鍡紝浠婂ぉ杩囧緱鎬庝箞鏍凤紵","Pretty good! I went for a walk after lunch."),
+          ("What鈥檚 something you learned this week?","杩欏懆浣犲鍒颁簡浠€涔堬紵","I learned how to make a short presentation."),
+          ("Hey, where should we go this weekend?","鍢匡紝鎴戜滑杩欏懆鏈幓鍝効濂斤紵","How about a picnic by the lake?")]
     role=c['role'].lower()
-    if re.search('面试|interview',role):
-        return dict(en="Thanks for coming in! Could you tell me a little about yourself?",zh="很高兴见到你！可以简单介绍一下自己吗？",hint="Sure! I’m a college student majoring in design.")
-    if re.search('对象|恋人|男友|女友|男朋友|女朋友|partner',role):
-        return dict(en="Hey, I’ve been looking forward to hearing about your day. How did it go?",zh="嗨，一直想听你说说今天的事。今天过得怎么样？",hint="It was a busy day, but I’m glad we can talk now.")
-    if re.search('同学|classmate',role):
-        return dict(en="Hey, want to grab lunch after class? What are you in the mood for?",zh="下课一起吃午饭吗？你想吃点什么？",hint="I’m in the mood for something spicy.")
-    en,zh,hint=opts[1 if re.search('外教|老师|teacher',role) else 2 if re.search('旅行|travel',role) else 0]
+    if re.search('闈㈣瘯|interview',role):
+        return dict(en="Thanks for coming in! Could you tell me a little about yourself?",zh="寰堥珮鍏磋鍒颁綘锛佸彲浠ョ畝鍗曚粙缁嶄竴涓嬭嚜宸卞悧锛�",hint="Sure! I鈥檓 a college student majoring in design.")
+    if re.search('瀵硅薄|鎭嬩汉|鐢峰弸|濂冲弸|鐢锋湅鍙媩濂虫湅鍙媩partner',role):
+        return dict(en="Hey, I鈥檝e been looking forward to hearing about your day. How did it go?",zh="鍡紝涓€鐩存兂鍚綘璇磋浠婂ぉ鐨勪簨銆備粖澶╄繃寰楁€庝箞鏍凤紵",hint="It was a busy day, but I鈥檓 glad we can talk now.")
+    if re.search('鍚屽|classmate',role):
+        return dict(en="Hey, want to grab lunch after class? What are you in the mood for?",zh="涓嬭涓€璧峰悆鍗堥キ鍚楋紵浣犳兂鍚冪偣浠€涔堬紵",hint="I鈥檓 in the mood for something spicy.")
+    en,zh,hint=opts[1 if re.search('澶栨暀|鑰佸笀|teacher',role) else 2 if re.search('鏃呰|travel',role) else 0]
     return dict(en=en,zh=zh,hint=hint)
 
 def stuck(text):
-    return bool(re.fullmatch(r"(?:i (?:don['’]?t|do not|didn['’]?t|did not) (?:know|understand|get it|catch that)|i have no idea|i['’]?m not sure|huh|what|不会|没听懂|听不懂)[.!? ]*",text.strip().lower()))
+    return bool(re.fullmatch(r"(?:i (?:don['鈥橾?t|do not|didn['鈥橾?t|did not) (?:know|understand|get it|catch that)|i have no idea|i['鈥橾?m not sure|huh|what|涓嶄細|娌″惉鎳倈鍚笉鎳�)[.!? ]*",text.strip().lower()))
 
 def guide(prev,target):
     hint=prev.get('hint') or target
     if hint:
-        lead=' '.join(hint.split()[:4]).rstrip('.,…!?')
-        return dict(en=f"Want me to slow down? Take your time. You could start with “{lead}…”",zh=f"需要我慢点吗？别着急，可以从「{lead}…」说起。",hint=hint)
+        lead=' '.join(hint.split()[:4]).rstrip('.,鈥�!?')
+        return dict(en=f"Want me to slow down? Take your time. You could start with 鈥渰lead}鈥︹€�",zh=f"闇€瑕佹垜鎱㈢偣鍚楋紵鍒潃鎬ワ紝鍙互浠庛€寋lead}鈥︺€嶈璧枫€�",hint=hint)
     q=prev.get('text','').lower()
     for pattern,ask,zh,hint in [
-        ('how (?:was|did|do you feel)|how.s','Was it more fun or more stressful?','是比较开心，还是有点压力？','It was a little stressful because…'),
-        ('when|what time','Would morning or evening work better?','早上和晚上哪个更合适？','I’d prefer the evening.'),
-        ('where','Somewhere nearby, or farther away?','近一点的地方，还是远一些的？','Somewhere nearby, like…'),
-        ('who','A friend, or someone in your family?','是朋友，还是家人？','I’d say my best friend.'),
-        ('why','What’s one small reason?','能想到一个小小的原因吗？','Maybe it’s because…'),
-        ('what kind|favorite|which','What’s the first one that comes to mind?','你最先想到的是哪个？','The first one that comes to mind is…'),
+        ('how (?:was|did|do you feel)|how.s','Was it more fun or more stressful?','鏄瘮杈冨紑蹇冿紝杩樻槸鏈夌偣鍘嬪姏锛�','It was a little stressful because鈥�'),
+        ('when|what time','Would morning or evening work better?','鏃╀笂鍜屾櫄涓婂摢涓洿鍚堥€傦紵','I鈥檇 prefer the evening.'),
+        ('where','Somewhere nearby, or farther away?','杩戜竴鐐圭殑鍦版柟锛岃繕鏄繙涓€浜涚殑锛�','Somewhere nearby, like鈥�'),
+        ('who','A friend, or someone in your family?','鏄湅鍙嬶紝杩樻槸瀹朵汉锛�','I鈥檇 say my best friend.'),
+        ('why','What鈥檚 one small reason?','鑳芥兂鍒颁竴涓皬灏忕殑鍘熷洜鍚楋紵','Maybe it鈥檚 because鈥�'),
+        ('what kind|favorite|which','What鈥檚 the first one that comes to mind?','浣犳渶鍏堟兂鍒扮殑鏄摢涓紵','The first one that comes to mind is鈥�'),
     ]:
         if re.search(pattern,q):
-            return dict(en='Take your time. '+ask,zh='别急。'+zh,hint=hint)
-    return dict(en='Want me to slow down or put that another way?',zh='需要我慢一点，还是换个说法？',hint='Could you say that another way?')
+            return dict(en='Take your time. '+ask,zh='鍒€ャ€�'+zh,hint=hint)
+    return dict(en='Want me to slow down or put that another way?',zh='闇€瑕佹垜鎱竴鐐癸紝杩樻槸鎹釜璇存硶锛�',hint='Could you say that another way?')
 
 def respond(c,hist,notes,user,pcm,action,emit=None):
     weak=[]
     if pcm and c['cloud'] and (gateway() or chat_provider()=='deepseek'):
         user,weak=transcribe(pcm)
-        if not user:return '',{},'本地',''
+        if not user:return '',{},'鏈湴',''
         if emit:emit({'heard':user})
         pcm=None
     target=next((p for p in c['patterns'] if p not in c['done'] and not match(p,user)),'')
     prev=next((r for r in reversed(hist) if r['role']=='assistant'),{})
     warning=''
     if action=='help' or (not pcm and stuck(user)):
-        return user,guide(prev,target),'引导',''
+        return user,guide(prev,target),'寮曞',''
     if weak and c['coach'] and len(weak)>len(user.split())*.45:
-        return user,dict(en="Sorry, I missed that last part. Could you say it a bit slower?",zh="最后那部分我没听清，能慢一点再说一遍吗？"),'引导',''
+        return user,dict(en="Sorry, I missed that last part. Could you say it a bit slower?",zh="鏈€鍚庨偅閮ㄥ垎鎴戞病鍚竻锛岃兘鎱竴鐐瑰啀璇翠竴閬嶅悧锛�"),'寮曞',''
     if c['cloud'] and key():
         try:
             if c.get('_preload_voice')=='device':
@@ -619,34 +662,34 @@ def respond(c,hist,notes,user,pcm,action,emit=None):
             print('GPT unavailable',type(exc).__name__,getattr(getattr(exc,'response',None),'status_code',None),flush=True)
             if emit:
                 if getattr(getattr(exc,'response',None),'status_code',None)==429:
-                    raise ValueError('GPT 网关限流，请稍后重试') from exc
-                raise ValueError('GPT 暂时没有回复，请重试') from exc
-            warning='GPT 服务暂时不可用，已切换到示例练习' if os.getenv('ECHO_PUBLIC')=='1' else 'GPT 服务暂时不可用，已改用本地对练'
-    if c['cloud'] and not key():warning='未连接 GPT，正在使用备用练习'
+                    raise ValueError('GPT 缃戝叧闄愭祦锛岃绋嶅悗閲嶈瘯') from exc
+                raise ValueError('GPT 鏆傛椂娌℃湁鍥炲锛岃閲嶈瘯') from exc
+            warning='GPT 鏈嶅姟鏆傛椂涓嶅彲鐢紝宸插垏鎹㈠埌绀轰緥缁冧範' if os.getenv('ECHO_PUBLIC')=='1' else 'GPT 鏈嶅姟鏆傛椂涓嶅彲鐢紝宸叉敼鐢ㄦ湰鍦板缁�'
+    if c['cloud'] and not key():warning='鏈繛鎺� GPT锛屾鍦ㄤ娇鐢ㄥ鐢ㄧ粌涔�'
     weak=[]
     if pcm:
         user,weak=transcribe(pcm)
-        if not user:return '',{},'本地',warning
-        if stuck(user):return user,guide(prev,target),'引导',warning
+        if not user:return '',{},'鏈湴',warning
+        if stuck(user):return user,guide(prev,target),'寮曞',warning
         target=next((p for p in c['patterns'] if p not in c['done'] and not match(p,user)),'')
-    kind='本地'
+    kind='鏈湴'
     seed=starter(target,c)
     if target and seed.get('hint')!=target and (action=='start' or (c['patterns'] and target!=next((p for p in c['patterns'] if p not in c['done']),''))):
         m=seed
-    elif re.search(r"\b(?:what (?:day|date) is (?:it|today)|today.s date)\b|今天.*(?:几号|星期几)",user,re.I):
-        m=dict(en=datetime.now().strftime("Today is %A, %B %d, %Y. What are your plans?"),zh='今天是'+datetime.now().strftime('%Y 年 %m 月 %d 日')+'。你有什么计划？')
-    elif re.search(r"what(?:'s| is) my name|我叫什么",user,re.I) and (name:=next((n for n in notes if re.match('my name is |call me ',n,re.I)),None)):
+    elif re.search(r"\b(?:what (?:day|date) is (?:it|today)|today.s date)\b|浠婂ぉ.*(?:鍑犲彿|鏄熸湡鍑�)",user,re.I):
+        m=dict(en=datetime.now().strftime("Today is %A, %B %d, %Y. What are your plans?"),zh='浠婂ぉ鏄�'+datetime.now().strftime('%Y 骞� %m 鏈� %d 鏃�')+'銆備綘鏈変粈涔堣鍒掞紵')
+    elif re.search(r"what(?:'s| is) my name|鎴戝彨浠€涔�",user,re.I) and (name:=next((n for n in notes if re.match('my name is |call me ',n,re.I)),None)):
         m=dict(en='You told me to call you '+re.sub('^my name is |^call me ','',name,flags=re.I)+'. Is that still right?')
     else:
         try:
             if not MODEL.exists():raise RuntimeError()
             m=local(c,hist,notes,user,target,action)
         except Exception:
-            kind='示例'
+            kind='绀轰緥'
             m=seed if target else dict(en=["What was the best part of your day?","Who did you spend time with?","How did that make you feel?","What would you like to do tomorrow?"][len(hist)//2%4])
-            warning=warning or '本地语言模型未就绪，正在使用示例问题'
+            warning=warning or '鏈湴璇█妯″瀷鏈氨缁紝姝ｅ湪浣跨敤绀轰緥闂'
     if weak and c['coach'] and len(weak)>len(user.split())*.45:
-        m=dict(en="Sorry, I missed that last part. Could you say it a little slower?",zh="抱歉，最后那部分我没听清，能慢一点再说一遍吗？")
+        m=dict(en="Sorry, I missed that last part. Could you say it a little slower?",zh="鎶辨瓑锛屾渶鍚庨偅閮ㄥ垎鎴戞病鍚竻锛岃兘鎱竴鐐瑰啀璇翠竴閬嶅悧锛�")
     elif target:m.setdefault('hint',seed['hint'])
     else:m.setdefault('hint',guide({'text':m['en']},'')['hint'])
     if not c['coach']:m['tip']=''
