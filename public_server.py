@@ -293,7 +293,7 @@ class Handler(BaseHTTPRequestHandler):
         return emit
     def live_speech(self,i,text,c,warm):
         emit=self.start_events()
-        self.connection.settimeout(15)
+        self.connection.settimeout(180)
         sent=0
         def push(device,clip):
             nonlocal sent
@@ -541,5 +541,6 @@ def run(open_page=False):
         (ai.DATA/'pid').unlink(missing_ok=True)
 
 if __name__=='__main__':run()
+
 
 
