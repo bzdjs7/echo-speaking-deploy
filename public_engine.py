@@ -398,8 +398,15 @@ def read_reply(response,emit,started=None):
                 if match:
                     try:reply,_=json.JSONDecoder().raw_decode(text,match.end()-1)
                     except json.JSONDecodeError:continue
-                    if reply.strip():
-                        spoken=reply[:650]
+                    # raw_decode returns the complete JSON object here.  The
+                    # previous code treated it as a string and called
+                    # ``strip`` on a dict, which aborted every streamed turn
+                    # immediately after the first complete response arrived.
+                    if isinstance(reply,dict):
+                        spoken=str(reply.get('en') or '').strip()[:650]
+                    else:
+                        spoken=str(reply).strip()[:650]
+                    if spoken:
                         emit({'en':spoken})
             if choices[0].get('finish_reason'):break
     except (requests.RequestException,ValueError):
