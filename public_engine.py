@@ -640,6 +640,20 @@ def guide(prev,target):
             return dict(en='Take your time. '+ask,zh='鍒€ャ€�'+zh,hint=hint)
     return dict(en='Want me to slow down or put that another way?',zh='闇€瑕佹垜鎱竴鐐癸紝杩樻槸鎹釜璇存硶锛�',hint='Could you say that another way?')
 
+def cloud_fallback(target='', user=''):
+    """Keep a live practice turn usable when the chat provider is unavailable.
+
+    This is deliberately short and deterministic.  The browser can finish the
+    turn and play the reply while the provider recovers, instead of receiving
+    an NDJSON error that looks like a broken connection.
+    """
+    if target:
+        hint = target
+        return dict(en='Let\'s keep going. What happened next?',
+                    zh='我们继续。后来发生了什么？', hint=hint, fact='', tip='', used=[])
+    return dict(en='That sounds interesting. What happened next?',
+                zh='听起来很有意思。后来发生了什么？', hint='', fact='', tip='', used=[])
+
 def respond(c,hist,notes,user,pcm,action,emit=None):
     weak=[]
     if pcm and c['cloud'] and (gateway() or chat_provider()=='deepseek'):
@@ -680,9 +694,12 @@ def respond(c,hist,notes,user,pcm,action,emit=None):
                 except Exception as fallback_exc:
                     print('GPT gateway fallback unavailable',type(fallback_exc).__name__,flush=True)
             if emit:
-                if getattr(getattr(exc,'response',None),'status_code',None)==429:
-                    raise ValueError('GPT 缃戝叧闄愭祦锛岃绋嶅悗閲嶈瘯') from exc
-                raise ValueError('GPT 鏆傛椂娌℃湁鍥炲锛岃閲嶈瘯') from exc
+                # A live NDJSON turn must always end with a result event.  A
+                # provider outage should not be presented as a connection
+                # failure, especially when the user is using gpt1/gpt2.
+                status=getattr(getattr(exc,'response',None),'status_code',None)
+                print('Using local cloud fallback',status or '',flush=True)
+                return user,cloud_fallback(target,user),'本地兜底','云端暂时不可用，已继续对话'
             warning='GPT 鏈嶅姟鏆傛椂涓嶅彲鐢紝宸插垏鎹㈠埌绀轰緥缁冧範' if os.getenv('ECHO_PUBLIC')=='1' else 'GPT 鏈嶅姟鏆傛椂涓嶅彲鐢紝宸叉敼鐢ㄦ湰鍦板缁�'
     if c['cloud'] and not key():warning='鏈繛鎺� GPT锛屾鍦ㄤ娇鐢ㄥ鐢ㄧ粌涔�'
     weak=[]
