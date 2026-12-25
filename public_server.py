@@ -278,6 +278,11 @@ class Handler(BaseHTTPRequestHandler):
     def start_events(self):
         self.protocol_version='HTTP/1.1'
         self.close_connection=True
+        # Render/Cloudflare can close an otherwise healthy request while the
+        # small CPU instance is loading the reference-voice models.  Keep all
+        # writes serialized because a heartbeat can run beside the renderer.
+        self._event_lock=threading.Lock()
+        self._events_closed=False
         self.send_response(200)
         self.send_header('Content-Type','application/x-ndjson; charset=utf-8')
         self.send_header('Cache-Control','no-store, no-transform')
@@ -288,12 +293,32 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         def emit(event):
             line=json.dumps(event,ensure_ascii=False).encode()+b'\n'
-            self.wfile.write(b'%x\r\n'%len(line)+line+b'\r\n')
-            self.wfile.flush()
+            with self._event_lock:
+                if self._events_closed:return
+                self.wfile.write(b'%x\r\n'%len(line)+line+b'\r\n')
+                self.wfile.flush()
         return emit
+    def end_events(self):
+        with getattr(self,'_event_lock',threading.Lock()):
+            if getattr(self,'_events_closed',False):return
+            self._events_closed=True
+            self.wfile.write(b'0\r\n\r\n')
+            self.wfile.flush()
+    def heartbeat(self,emit,stage='rendering'):
+        """Send a small NDJSON event while CPU TTS or a provider is busy."""
+        stop=threading.Event()
+        started=time.monotonic()
+        def run():
+            while not stop.wait(4):
+                try:emit({'stage':stage,'elapsed':round(time.monotonic()-started,1)})
+                except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):break
+        thread=threading.Thread(target=run,daemon=True)
+        thread.start()
+        return stop,thread
     def live_speech(self,i,text,c,warm):
         emit=self.start_events()
         self.connection.settimeout(180)
+        heartbeat,heartbeat_thread=self.heartbeat(emit,'rendering')
         sent=0
         def push(device,clip):
             nonlocal sent
@@ -304,21 +329,23 @@ class Handler(BaseHTTPRequestHandler):
             audio=speech(self.owner,i,text,c,push)
             if not sent:push('cache',audio)
             emit({'result':{'parts':sent}})
-        except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError,TimeoutError):return
+        except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError,TimeoutError):pass
         except ValueError as exc:emit({'error':str(exc) if str(exc) in ('音色合成排队中，请稍后再试','请输入朗读内容') else '语音无法合成，请重试'})
         except Exception as exc:
             print('live speech',type(exc).__name__,flush=True)
             emit({'error':'合成中断，请点喇叭重试'})
-        self.wfile.write(b'0\r\n\r\n')
+        heartbeat.set();heartbeat_thread.join(.2)
+        self.end_events()
         if warm and not ai.gpu_enabled():ai.warm_speaker()
     def live_turn(self,i,data,pcm):
         emit=self.start_events()
+        heartbeat,heartbeat_thread=self.heartbeat(emit,'replying')
         try:
             emit({'stage':'recognizing' if pcm else 'replying'})
             playback=self.headers.get('X-Echo-Playback')
             warning=turn(i,data,pcm,self.owner,emit,'device' if playback=='device' else playback=='reference')
             emit({'result':state(i,False,self.owner)|dict(warning=warning)})
-        except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):return
+        except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):pass
         except ValueError as exc:emit({'error':str(exc)[:120]})
         except Exception as exc:
             # Keep a live turn usable even when a provider or persistence
@@ -337,7 +364,8 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as fallback_exc:
                 print('live turn fallback',type(fallback_exc).__name__,repr(fallback_exc),flush=True)
                 emit({'error':'对话服务暂时不可用，请稍后再试'})
-        self.wfile.write(b'0\r\n\r\n')
+        heartbeat.set();heartbeat_thread.join(.2)
+        self.end_events()
     def log_message(self,*a):pass
     def send(self,obj,typ='application/json',code=200,cookie=None):
         if not isinstance(obj,bytes):obj=json.dumps(obj,ensure_ascii=False).encode()
