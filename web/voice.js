@@ -57,6 +57,7 @@ class Talk {
     this.pause()
     const rate=this.ctx.sampleRate
     this.stream.getAudioTracks().forEach(t=>t.enabled=true)
+    const cutoff=state.public&&typeof deviceVoice!=='undefined'&&deviceVoice.ready()&&localStorage.echoShortPause!=='no'?600:900
     let chunks=[],start=0,heard=0,voices=0,level=.005
     const token=this.token
     if(seconds)this.timer=setTimeout(()=>{if(!start){this.pause();onSilence()}},seconds*1000)
@@ -82,7 +83,7 @@ class Talk {
         level=.93*level+.07*Math.min(rms,.027);voices=Math.max(0,voices-1)
       }
       if(!start&&chunks.length>Math.ceil(rate*.52/x.length))chunks.shift()
-      if(start&&(now-heard>900||now-start>48000)){
+      if(start&&(now-heard>cutoff||now-start>48000)){
         const decoder=this.decoder
         this.decoder=null;this.pause()
         const send=text=>{
@@ -101,7 +102,7 @@ class Talk {
       }
     }
   }
-  clip(ctx,c,text){
+  clip(ctx,c,text,clips){
     const key=JSON.stringify([c.id,c.voice,text.trim()])
     if(this.clips.has(key))return this.clips.get(key)
     const warmNext=this.active&&typeof dictation!=='undefined'&&dictation.ready()
@@ -122,18 +123,26 @@ class Talk {
       })
       decode.catch(()=>{})
     }
+    // Keep the full sentence as the replay key. Only synthesize the unsent suffix.
+    for(const clip of clips||[]){
+      if(!clip.text||!text.startsWith(clip.text)||!clip.wav)break
+      if(text.length>clip.text.length&&!/\s/.test(text[clip.text.length]))break
+      enqueue(Uint8Array.from(atob(clip.wav),x=>x.charCodeAt(0)).buffer,'quick')
+      text=text.slice(clip.text.length).trimStart()
+    }
+    const prefix=count
     const cloud=()=>request('/speak',{id:c.id,text,voice:c.voice,warmNext},true,event=>{
       if(event.audio)enqueue(Uint8Array.from(atob(event.audio),x=>x.charCodeAt(0)).buffer,event.device)
     })
     const accelerated=typeof deviceVoice!=='undefined'&&deviceVoice.ready()
-    const render=accelerated?deviceVoice.speak(text,c.voice,enqueue).catch(err=>{
-      if(count||err.message==='已取消')throw err
+    const render=!text?Promise.resolve({parts:0}):accelerated?deviceVoice.speak(text,c.voice,enqueue).catch(err=>{
+      if(count>prefix||err.message==='已取消')throw err
       notice('本句改用服务器合成，仍是 '+c.voice)
       return cloud()
     }):cloud()
     entry.done=render.then(async result=>{
       if(typeof result?.byteLength==='number')enqueue(result,'')
-      else if(result?.parts!==count)throw Error('语音传输中断，请重试')
+      else if(result?.parts!==count-prefix)throw Error('语音传输中断，请重试')
       await decode
       if(!count)throw Error('没有收到语音')
     }).catch(err=>{
@@ -144,8 +153,8 @@ class Talk {
     if(this.clips.size>12)this.clips.delete(this.clips.keys().next().value)
     return entry
   }
-  async playClips(ctx,c,text,id,started){
-    const entry=this.clip(ctx,c,text)
+  async playClips(ctx,c,text,id,started,clips){
+    const entry=this.clip(ctx,c,text,clips)
     let next=0,index=0,done=false,chain=Promise.resolve(),timer
     const nodes=new Set()
     let finish,fail
@@ -190,14 +199,14 @@ class Talk {
       for(const n of nodes){n.onended=null;this.scheduled.delete(n);n.stop()}
     }
   }
-  async play(text,c,strict=false,started=()=>{}){
+  async play(text,c,strict=false,started=()=>{},clips){
     if(!text)return
     this.cancel()
     const id=this.playing
     if(!['lower','system'].includes(c.voice)){
       const ctx=this.unlock()
       try{
-        if(['gpt1','gpt2'].includes(c.voice))return await this.playClips(ctx,c,text,id,started)
+        if(['gpt1','gpt2'].includes(c.voice))return await this.playClips(ctx,c,text,id,started,clips)
         const buffer=await ctx.decodeAudioData(await request('/speak',{id:c.id,text},true))
         if(id!==this.playing)return
         // Safari can suspend a context while a long server-side synthesis is

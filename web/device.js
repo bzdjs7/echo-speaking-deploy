@@ -44,8 +44,18 @@ const deviceVoice=(()=>{
     cancel()
     return new Promise((resolve,reject)=>{
       const id=++serial
-      const deadline=setTimeout(()=>{if(job?.id===id)failure()},30000)
-      job={id,count:0,deliver(audio){this.count++;enqueue(audio,'device')},
+      let deadline
+      function resetDeadline(){
+        clearTimeout(deadline)
+        deadline=setTimeout(()=>{
+          if(job?.id!==id)return
+          const timedOut=job
+          job=null;worker.postMessage({id:0})
+          timedOut.reject(Error('本段合成超时'))
+        },30000)
+      }
+      resetDeadline()
+      job={id,count:0,deliver(audio){resetDeadline();this.count++;enqueue(audio,'device')},
         resolve:v=>{clearTimeout(deadline);resolve(v)},reject:e=>{clearTimeout(deadline);reject(e)}}
       worker.postMessage({id,text,voice})
     })

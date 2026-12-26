@@ -21,6 +21,7 @@ async function init(){
   report('正在准备美式词典 · 3/3')
   style=new Float32Array(await (await file('af-v1.bin')).arrayBuffer())
   words=await (await file('us-v1.json')).json()
+  if(!words.or&&words.ore)words.or=words.ore
   if(style.length!==511*256||!words.hello)throw Error('assets')
 }
 function tokenize(text){
@@ -59,11 +60,19 @@ async function pronunciation(ids){
   if(samples.length<1024||samples.length>240000||!samples.every(Number.isFinite))throw Error('duration')
   return Int16Array.from(samples,v=>Math.max(-1,Math.min(1,v))*32767)
 }
+// Restore the server's half-precision features for the float32 decoder.
+// Lookup keeps this fast on Safari versions without Float16Array.
+const half=Float32Array.from({length:65536},(_,n)=>{
+  const sign=n&32768?-1:1,exp=(n>>10)&31,fraction=n&1023
+  return sign*(exp?(1024+fraction)*2**(exp-25):fraction*2**-24)
+})
 async function convert(pcm,voice,signal){
-  const response=await fetch('/tone',{method:'POST',headers:{'X-Echo':'1','X-Echo-Voice':voice,
+  const response=await fetch('/tone',{method:'POST',headers:{'X-Echo':'1','X-Echo-Voice':voice,'X-Echo-Format':'fp16',
     'Content-Type':'application/octet-stream'},body:pcm,signal})
   if(!response.ok)throw Error('tone')
-  const data=new Float32Array(await response.arrayBuffer())
+  const raw=await response.arrayBuffer()
+  const data=response.headers.get('X-Echo-Format')==='fp16'
+    ?Float32Array.from(new Uint16Array(raw),n=>half[n]):new Float32Array(raw)
   if(!data.length||data.length%192)throw Error('shape')
   return data
 }
@@ -74,18 +83,41 @@ async function decode(data){
   if(!samples.length||!samples.every(Number.isFinite))throw Error('audio')
   return samples.slice()
 }
+const recent=new Map()
 let current=0,controller,queue=Promise.resolve()
 async function run({id,text,voice}){
   if(current!==id)return
   controller=new AbortController()
   const parts=tokenize(text)
+  const signal=controller.signal
+  let next
+  // Start the next phrase's base pronunciation while the current one
+  // makes its network round trip. Keep just one extra phrase in flight.
   for(let i=0;i<parts.length;i++){
     if(current!==id)return
-    const pcm=await pronunciation(parts[i])
-    if(current!==id)return
-    const features=await convert(pcm,voice,controller.signal)
-    if(current!==id)return
-    const audio=await decode(features)
+    const key=voice+':'+parts[i].join(',')
+    let audio=recent.get(key)
+    if(!audio){
+      const pcm=await (next||pronunciation(parts[i]))
+      if(current!==id)return
+      const converted=convert(pcm,voice,signal)
+      next=null
+      if(i+1<parts.length&&!recent.has(voice+':'+parts[i+1].join(','))){
+        next=pronunciation(parts[i+1])
+        next.catch(()=>{})
+      }
+      const features=await converted
+      if(current!==id)return
+      audio=await decode(features)
+      if(current!==id)return
+      if(parts[i].length<=64){
+        recent.set(key,audio.slice())
+        if(recent.size>20)recent.delete(recent.keys().next().value)
+      }
+    }else{
+      next=null
+      audio=audio.slice()
+    }
     self.postMessage({id,audio},[audio.buffer])
   }
   self.postMessage({id,done:true})

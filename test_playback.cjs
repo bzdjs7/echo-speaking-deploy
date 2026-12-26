@@ -104,5 +104,23 @@ const mode=()=>element('body').dataset.mode
   vm.runInContext('stopTalk()',context)
   sendMore();await interrupted;await tick()
   assert.equal(custom,8,'late part must remain silent after stop')
+  const before=requests
+  const spoken=[]
+  context.deviceVoice={ready:()=>true,cancel(){},speak(text,voice,enqueue){
+    assert.equal(voice,'gpt2')
+    spoken.push(text)
+    return new Promise(resolve=>{release=()=>{enqueue(new ArrayBuffer(2),'fixture');resolve({parts:1})}})
+  }}
+  const quick=vm.runInContext(`playLine("That makes sense. What next?",generation,
+    {voice:'gpt2',clips:[{text:'That makes sense.',wav:'AAA='}]})`,context)
+  await tick()
+  assert.equal(custom,9,'the opening starts while the suffix is still pending')
+  assert.deepEqual(spoken,['What next?'])
+  release();await quick
+  assert.equal(custom,10)
+  await vm.runInContext('say("That makes sense. What next?")',context)
+  assert.equal(custom,12)
+  assert.equal(spoken.length,1,'replay both parts from the same cache entry')
+  assert.equal(requests,before)
   console.log('PASS: playback button, repeated tap, cache, early English, switching modes, stale audio suppression')
 })().catch(e=>{console.error(e);process.exitCode=1})

@@ -109,6 +109,38 @@ class PublicVoiceApiTests(unittest.TestCase):
         state=self.session.post(self.url+'/state',json={'id':1},timeout=4).json()
         self.assertEqual(len(state['messages']),1)
 
+    def test_quick_prefix_matches_voice_and_complete_sentences_only(self):
+        line="That makes sense."
+        folder=Path(self.tmp.name)
+        with patch.object(engine,'clip_path',side_effect=lambda v,s:folder/(v+s)):
+            for v in ('gpt1','gpt2'):
+                (folder/(v+line)).write_bytes(v.encode())
+                self.assertEqual(engine.quick_audio(v,line+" What did you do?"),
+                                 [{'text':line,'wav':base64.b64encode(v.encode()).decode()}])
+                self.assertFalse(engine.quick_audio(v,"That makes sense to me."))
+                self.assertFalse(engine.quick_audio(v,"Hi! "+line))
+
+    def test_deepseek_stream_retries_only_before_speaking(self):
+        from unittest.mock import MagicMock
+        def response(parts):
+            r=MagicMock()
+            r.__enter__.return_value=r
+            r.headers={'Content-Type':'text/event-stream'}
+            r.iter_lines.return_value=[b'data: '+json.dumps({'choices':[{'delta':{'content':p}}]}).encode() for p in parts]
+            return r
+        partial=response(['{"en":"incomp'])
+        full=response([])
+        full.json.return_value={'choices':[{'message':{'content':'{"en":"Good morning!"}'}}]}
+        emitted=[]
+        with patch.dict(os.environ,DEEPSEEK_API_KEY='fixture'),patch.object(requests,'post',side_effect=[
+                response(['{"en":"That makes',' sense.",','"zh":"']),partial,full]) as post:
+            def ask():return engine.call([],emit=emitted.append,provider_override='deepseek')
+            self.assertEqual(ask(),{'en':'That makes sense.'})
+            self.assertEqual(emitted,[{'en':'That makes sense.'}])
+            self.assertEqual(ask(),{'en':'Good morning!'})
+            self.assertEqual([c.kwargs['stream'] for c in post.call_args_list],[True,True,False])
+            self.assertEqual(len(emitted),1)
+
     def test_reply_before_metadata(self):
         events=[]
         def lines(chunk_size):

@@ -63,7 +63,7 @@ async function readEvents(response,onEvent){
 async function transport(path,data={},audio=false,onEvent){
   let binary=data instanceof Int16Array
   const live=onEvent&&state?.public&&window.ReadableStream&&window.TextDecoder
-  const playback=live&&customVoice()&&!fastVoice()?{'X-Echo-Playback':typeof deviceVoice!=='undefined'&&deviceVoice.ready()?'device':'reference'}:{}
+  const playback=live&&customVoice()&&!fastVoice()?{'X-Echo-Quick':'1','X-Echo-Playback':typeof deviceVoice!=='undefined'&&deviceVoice.ready()?'device':'reference'}:{}
   const r=await fetch(path,{method:'POST',headers:{'X-Echo':'1',...playback,Accept:live?'application/x-ndjson':'*/*','Content-Type':binary?'application/octet-stream':'application/json','X-Chat':chat?.id||0,'X-Last':last?.id||0},
     body:binary?data:JSON.stringify({id:chat?.id,...data})})
   if(live&&r.ok&&r.headers?.get('content-type')?.includes('application/x-ndjson'))return readEvents(r,onEvent)
@@ -222,7 +222,7 @@ function wait(n=0){
     await submit({action:'help'},n+1)
   })
 }
-async function playLine(text,g){
+async function playLine(text,g,event){
   talk.pause()
   const c=playbackProfile()
   const custom=['gpt1','gpt2'].includes(c.voice)
@@ -239,9 +239,9 @@ async function playLine(text,g){
     await talk.play(text,c,custom,(device,index)=>{
       if(g!==generation)return
       if(device==='waiting')return setMode('loading',c.voice+' · 正在准备下一句…')
-      const label={gpu:'GPU 加速',cache:'重听',cpu:'分句播放',device:'设备加速'}[device]
+      const label={quick:'快速接话',gpu:'GPU 加速',cache:'重听',cpu:'分句播放',device:'设备加速'}[device]
       setMode('speaking',label?chat.name+' 正在说话 · '+label+(index>1?' · 第 '+index+' 段':''):'')
-    })
+    },event?.voice===c.voice?event.clips:undefined)
     return true
   }catch(e){
     if(g===generation){stopTalk('朗读中断 · 点喇叭重试');notice(e.message)}
@@ -280,7 +280,7 @@ async function submit(payload,n=0){
       if(event.en&&!early){
         $('h1').textContent=event.en
         $('#zh').textContent=''
-        early=playLine(event.en,g)
+        early=playLine(event.en,g,event)
       }
     }
     progress({})
@@ -462,14 +462,17 @@ dialog.addEventListener('close',()=>{talk.cancel();if(chat&&['loading','speaking
 function settings(){
   modal('对练设置','<label>对话模型<select id="cloud"><option value="0">本地 · Qwen 2.5 + Vosk</option><option value="1">GPT · 文字理解 + 本地听音</option></select></label><p>本地模式不上传对话，仅做自然复述和听不清提醒。GPT 模式会把近期对话、相关记忆和本轮识别文字发至网关，按服务用量计费。原始语音只在电脑本地识别。AI 语音仅用于练习。</p><label class="check"><input type="checkbox" id="coach" '+(chat.coach?'checked':'')+'>自然纠音 · 先回应内容，再示范读法</label><label class="check"><input type="checkbox" id="translation" '+(chat.translation?'checked':'')+'>自动显示中文翻译</label><label>沉默多久后主动接话<select id="wait">'+[8,14,20,30,45,0].map(x=>'<option value="'+x+'">'+(x?x+' 秒':'不主动接话')+'</option>').join('')+'</select></label><label>朗读速度<select id="speed">'+[.75,.9,1,1.1,1.2].map(s=>'<option value="'+s+'">'+s+'×</option>').join('')+'</select></label><button class="primary" id="save">保存当前对话设置</button><div class="row"><button id="customize" class="link">人物和音色</button><button class="link" id="reference">上传参考录音</button></div><hr><h3>GPT 服务 · '+(state.connected?'已连接':'未配置')+'</h3>'+(state.desktop?'<p>当前使用已授权的 GPT 网关。密钥由 Windows 当前账户加密保存在这台电脑上，聊天内容会发送到该服务并按其规则计费。</p><input id="key" type="password" autocomplete="off" placeholder="sk-…"><div class="row"><button class="secondary" id="connect">保存密钥</button><button class="red" id="disconnect">删除本地密钥</button></div>':'<p>请在电脑上配置 GPT 服务。</p>'))
   if(state.public){
-    $('#cloud').innerHTML='<option value="1">GPT · 美式对练</option><option value="0">示例练习 · 固定问题</option>'
+    const deepseek=state.chatProvider==='deepseek'
+    $('#cloud').innerHTML='<option value="1">'+(deepseek?'DeepSeek':'GPT')+' · 美式对练</option><option value="0">示例练习 · 固定问题</option>'
     const desc=$('#cloud').parentElement.nextElementSibling
-    desc.textContent='优先在设备上识别英语。识别包尚未就绪、识别失败或关闭此项时，录音会发送至 Echo 服务器转写。GPT 模式会将转写文字、近期对话、人物和记忆发送到 api.aixhub.vip。'
+    desc.textContent='优先在设备上识别英语。识别包尚未就绪、识别失败或关闭此项时，录音会发送至 Echo 服务器转写。对练时，转写文字、近期对话、人物和记忆会发送给'+(deepseek?' DeepSeek'+(state.gateway?'，不可用时改用 GPT 网关':''):state.gateway?' GPT 网关':' OpenAI')+'。'
     desc.insertAdjacentHTML('afterend','<label class="check"><input id="localASR" type="checkbox"> 边说边识别 · 首次约 45 MB</label>')
     $('#localASR').checked=dictation.enabled()
     if(typeof deviceVoice!=='undefined'){
-      desc.insertAdjacentHTML('afterend','<div class="voiceBoost"><strong>gpt1 / gpt2 · 设备加速</strong><p>首次建议用 Wi-Fi 下载。设备生成美式发音，服务器处理音色，设备播放。音色特征留在服务器。若设备不支持，仍用所选音色在服务器合成。</p><button type="button" id="deviceBoost" class="secondary"></button></div>')
+      desc.insertAdjacentHTML('afterend','<div class="voiceBoost"><strong>gpt1 / gpt2 · 设备加速</strong><p>首次建议用 Wi-Fi 下载。常用开场白可直接播放，后半句同时合成。设备生成美式发音，音色特征留在服务器。若设备不支持，仍用所选音色在服务器合成。</p><button type="button" id="deviceBoost" class="secondary"></button></div>')
       deviceVoice.settings($('#deviceBoost'))
+      desc.insertAdjacentHTML('afterend','<label class="check"><input id="shortPause" type="checkbox"> 设备加速时快速接话 · 停顿约 0.6 秒发送，关闭后约 0.9 秒</label>')
+      $('#shortPause').checked=localStorage.echoShortPause!=='no'
     }
     $('#reference').textContent='导出对话和记忆'
     $('#coach').parentElement.lastChild.textContent=' 听不清时自然追问，示范美式读法'
@@ -488,6 +491,7 @@ function settings(){
   for(const k of ['wait','speed','cloud'])$('#'+k).value=Number(chat[k])
   $('#save').onclick=async()=>{
     if(+$('#cloud').value&&!state.connected)return notice('请先配置 OpenAI 官方密钥')
+    if(state.public&&$('#shortPause'))localStorage.echoShortPause=$('#shortPause').checked?'yes':'no'
     if(state.public)dictation.configure($('#localASR').checked)
     await save({cloud:!!+$('#cloud').value,translation:$('#translation').checked,coach:$('#coach').checked,wait:+$('#wait').value,speed:+$('#speed').value})
     closeModal();hideSidebar()

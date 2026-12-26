@@ -27,3 +27,4 @@ curl -fsSL --retry 3 --max-time 120 https://registry.npmjs.org/onnxruntime-web/-
 echo '0b8707d7efab9a2bea63564d66cad79e897cfd0bd627e5ae000488ffc1c45c7d  /tmp/ortweb.tgz' | sha256sum -c -
 python -m pip install --no-cache-dir --target /tmp/echo-build 'onnx==1.20.1'
 PYTHONPATH=/tmp/echo-build python prepare_browser.py models/kokoro-int8-en-v0_19 models/lexicon-en-us.txt /tmp/ortweb.tgz models/tone/tone_converter.onnx
+python prepare_replies.py || echo "Optional reply preparation failed, using live synthesis"

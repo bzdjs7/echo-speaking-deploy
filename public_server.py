@@ -55,6 +55,8 @@ def speech(owner,i,text,c,stream=None):
         return ai.render_voice(i,text,c)
     text=text.strip()
     if not text:raise ValueError('请输入朗读内容')
+    clip=ai.quick_clip(c['voice'],text)
+    if clip:return clip
     scope=None if text in ai.BUILTIN_LINES else (owner,i)
     key=(scope,c['voice'],hashlib.sha256(text.encode()).digest())
     with _clip_lock:
@@ -169,7 +171,7 @@ def state(i,desktop,owner='local'):
         voices=[v for v in ('gpt1','gpt2') if ((ai.DATA/'voices'/f'{v}.pcm').is_file() or (Path('data/tones')/f'{v}.npy').is_file())]
         if i not in [c['id'] for c in chats]:i=chats[0]['id']
         return dict(public=PUBLIC,speechGPU=PUBLIC and ai.gpu_enabled(),gpuProvider=ai.gpu_provider() if PUBLIC else '',chatProvider=ai.chat_provider() if ai.key() else '',chats=chats,current=i,messages=history(db,i),memory=notes(db,i),voices=voices,connected=bool(ai.key()),gateway=ai.gateway(),local=ai.MODEL.exists(),desktop=desktop,lan=bool(LAN),date=stamp())
-def turn(i,data,pcm=None,owner='local',emit=None,preload=False):
+def turn(i,data,pcm=None,owner='local',emit=None,preload=False,quick=False):
     with connection(owner) as db:
         c=config(db,i)
         hist=history(db,i,26)
@@ -180,8 +182,19 @@ def turn(i,data,pcm=None,owner='local',emit=None,preload=False):
     if action not in ('talk','start','help'):raise ValueError('未知对话操作')
     if not user and not pcm and action not in ('help','start'):raise ValueError('请先说一句英语')
     partner={**c,'_preload_voice':preload} if preload and c['voice'] in ('gpt1','gpt2') else c
-    user,m,kind,warning=ai.respond(partner,hist,facts,user,pcm,action,emit)
+    sent=False
+    def progress(event):
+        nonlocal sent
+        if 'en' in event:
+            if sent:return
+            sent=True
+            if quick and preload:
+                clips=ai.quick_audio(c['voice'],event['en'])
+                if clips:event={**event,'clips':clips,'voice':c['voice']}
+        emit(event)
+    user,m,kind,warning=ai.respond(partner,hist,facts,user,pcm,action,progress if emit else None)
     if pcm and not user:raise ValueError('没听清，再说一次吧')
+    if emit and not sent:progress({'en':m['en'][:650]})
     if user:
         c['done']=[p for p in c['patterns'] if p in c['done'] or ai.match(p,user) or p in (m.get('used') or [])]
     with connection(owner) as db:
@@ -343,7 +356,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             emit({'stage':'recognizing' if pcm else 'replying'})
             playback=self.headers.get('X-Echo-Playback')
-            warning=turn(i,data,pcm,self.owner,emit,'device' if playback=='device' else playback=='reference')
+            warning=turn(i,data,pcm,self.owner,emit,'device' if playback=='device' else playback=='reference',self.headers.get('X-Echo-Quick')=='1')
             emit({'result':state(i,False,self.owner)|dict(warning=warning)})
         except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):pass
         except ValueError as exc:emit({'error':str(exc)[:120]})
@@ -367,10 +380,11 @@ class Handler(BaseHTTPRequestHandler):
         heartbeat.set();heartbeat_thread.join(.2)
         self.end_events()
     def log_message(self,*a):pass
-    def send(self,obj,typ='application/json',code=200,cookie=None):
+    def send(self,obj,typ='application/json',code=200,cookie=None,fp16=False):
         if not isinstance(obj,bytes):obj=json.dumps(obj,ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header('Content-Type',typ)
+        if fp16:self.send_header('X-Echo-Format','fp16')
         self.send_header('Content-Length',str(len(obj)))
         self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff')
@@ -447,7 +461,13 @@ class Handler(BaseHTTPRequestHandler):
         if route=='/tone' and PUBLIC:
             if not 2048<=n<=480000 or n%2:raise ValueError('发音片段长度有误')
             if not allow_device(owner):return self.send({'error':'请稍后再试'},code=429)
-            return self.send(ai.device_flow(self.rfile.read(n),self.headers.get('X-Echo-Voice')),'application/octet-stream')
+            features=ai.device_flow(self.rfile.read(n),self.headers.get('X-Echo-Voice'))
+            half=self.headers.get('X-Echo-Format')=='fp16'
+            if half:
+                import numpy as np
+                values=np.frombuffer(features,dtype='<f4')
+                features=values.clip(-65504,65504).astype('<f2').tobytes()
+            return self.send(features,'application/octet-stream',fp16=half)
         raw=self.rfile.read(n)
         binary=route in ('/voice','/sample')
         data={'id':self.headers.get('X-Chat','0'),'last':int(self.headers.get('X-Last','0'))} if binary else json.loads(raw or b'{}')
