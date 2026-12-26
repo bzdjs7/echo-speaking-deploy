@@ -134,7 +134,10 @@ class Talk {
     const cloud=()=>request('/speak',{id:c.id,text,voice:c.voice,warmNext},true,event=>{
       if(event.audio)enqueue(Uint8Array.from(atob(event.audio),x=>x.charCodeAt(0)).buffer,event.device)
     })
-    const accelerated=typeof deviceVoice!=='undefined'&&deviceVoice.ready()
+    const builtIn=['Hey, how’s your day going?','Hey, how was your day?',
+      'Hey, where should we go this weekend?','What’s something you learned this week?',
+      'Sorry, I missed that. Could you say it again?','Want me to slow down or put that another way?'].includes(text)
+    const accelerated=!builtIn&&typeof deviceVoice!=='undefined'&&deviceVoice.ready()
     const render=!text?Promise.resolve({parts:0}):accelerated?deviceVoice.speak(text,c.voice,enqueue).catch(err=>{
       if(count>prefix||err.message==='已取消')throw err
       notice('本句改用服务器合成，仍是 '+c.voice)

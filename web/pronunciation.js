@@ -22,6 +22,15 @@ async function init(){
   style=new Float32Array(await (await file('af-v1.bin')).arrayBuffer())
   words=await (await file('us-v1.json')).json()
   if(!words.or&&words.ore)words.or=words.ore
+  // Reuse the dictionary's contracted endings without guessing did vs would.
+  for(const word of ['how','what','where','when','why','who']){
+    for(const ending of ["'d","'ll"]){
+      const sample=words['we'+ending]
+      if(words[word]&&sample&&!words[word+ending]){
+        words[word+ending]=[...words[word],sample.at(-1)]
+      }
+    }
+  }
   if(style.length!==511*256||!words.hello)throw Error('assets')
 }
 function tokenize(text){

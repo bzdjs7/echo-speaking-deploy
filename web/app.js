@@ -469,7 +469,7 @@ function settings(){
     desc.insertAdjacentHTML('afterend','<label class="check"><input id="localASR" type="checkbox"> 边说边识别 · 首次约 45 MB</label>')
     $('#localASR').checked=dictation.enabled()
     if(typeof deviceVoice!=='undefined'){
-      desc.insertAdjacentHTML('afterend','<div class="voiceBoost"><strong>gpt1 / gpt2 · 设备加速</strong><p>首次建议用 Wi-Fi 下载。常用开场白可直接播放，后半句同时合成。设备生成美式发音，音色特征留在服务器。若设备不支持，仍用所选音色在服务器合成。</p><button type="button" id="deviceBoost" class="secondary"></button></div>')
+      desc.insertAdjacentHTML('afterend','<div class="voiceBoost"><strong>gpt1 / gpt2 · 设备加速</strong><p>首次建议用 Wi-Fi 下载。常用回应和追问可直接播放，其他内容边说边合成。设备生成美式发音，音色特征留在服务器。若设备不支持，仍用所选音色在服务器合成。</p><button type="button" id="deviceBoost" class="secondary"></button></div>')
       deviceVoice.settings($('#deviceBoost'))
       desc.insertAdjacentHTML('afterend','<label class="check"><input id="shortPause" type="checkbox"> 设备加速时快速接话 · 停顿约 0.6 秒发送，关闭后约 0.9 秒</label>')
       $('#shortPause').checked=localStorage.echoShortPause!=='no'

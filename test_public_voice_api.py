@@ -111,12 +111,17 @@ class PublicVoiceApiTests(unittest.TestCase):
 
     def test_quick_prefix_matches_voice_and_complete_sentences_only(self):
         line="That makes sense."
-        folder=Path(self.tmp.name)
-        with patch.object(engine,'clip_path',side_effect=lambda v,s:folder/(v+s)):
+        path=engine.clip_path
+        def fixture(voice,text):return Path(self.tmp.name)/path(voice,text).name
+        with patch.object(engine,'clip_path',side_effect=fixture):
             for v in ('gpt1','gpt2'):
-                (folder/(v+line)).write_bytes(v.encode())
+                fixture(v,line).write_bytes(v.encode())
                 self.assertEqual(engine.quick_audio(v,line+" What did you do?"),
                                  [{'text':line,'wav':base64.b64encode(v.encode()).decode()}])
+                fixture(v,"How did it go?").write_bytes(b'question')
+                pair=engine.quick_audio(v,line+' How did it go?')
+                self.assertEqual([clip['text'] for clip in pair],[line,'How did it go?'])
+                self.assertEqual(base64.b64decode(pair[1]['wav']),b'question')
                 self.assertFalse(engine.quick_audio(v,"That makes sense to me."))
                 self.assertFalse(engine.quick_audio(v,"Hi! "+line))
 
