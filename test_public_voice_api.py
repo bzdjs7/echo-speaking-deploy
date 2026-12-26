@@ -122,6 +122,9 @@ class PublicVoiceApiTests(unittest.TestCase):
                 pair=engine.quick_audio(v,line+' How did it go?')
                 self.assertEqual([clip['text'] for clip in pair],[line,'How did it go?'])
                 self.assertEqual(base64.b64decode(pair[1]['wav']),b'question')
+                fixture(v,"I can see why.").write_bytes(b'reaction')
+                three=engine.quick_audio(v,line+" I can see why. How did it go?")
+                self.assertEqual([clip['text'] for clip in three],[line,"I can see why.","How did it go?"])
                 self.assertFalse(engine.quick_audio(v,"That makes sense to me."))
                 self.assertFalse(engine.quick_audio(v,"Hi! "+line))
 
